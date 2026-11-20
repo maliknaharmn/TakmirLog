@@ -1,5 +1,4 @@
-import fs from 'fs';
-import path from 'path';
+import { FieldPath } from 'firebase-admin/firestore';
 import {
   CORE_TAKMIR_DEFAULT,
   type DayMasterSchedule,
@@ -22,9 +21,9 @@ import {
   getFridayWeekStartISO,
   sanitizePersonName,
 } from '../src/shared/evaluation.ts';
+import { getAdminFirestore } from './firebaseAdmin.ts';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const DB_FILE = path.join(DATA_DIR, 'takmir-db.json');
+const WORKSPACE_DOC_ID = 'default';
 const CURRENT_SCHEMA_VERSION = 3;
 
 export const DEFAULT_PRAYER_WINDOWS: PrayerWindow[] = [
@@ -619,7 +618,7 @@ export function sanitizeWorkspaceNames(data: TakmirWorkspaceData): TakmirWorkspa
 export function ensureWeekRecord(
   data: TakmirWorkspaceData,
   weekId: string,
-): WeekLogRecord {
+): { week: WeekLogRecord; created: boolean } {
   if (!data.weeks[weekId]) {
     data.weeks[weekId] = buildEmptyWeekRecord(
       data.masterSchedule,
@@ -627,15 +626,16 @@ export function ensureWeekRecord(
       formatWeekLabel(weekId),
       'K1',
     );
+    return { week: data.weeks[weekId], created: true };
   }
-  return data.weeks[weekId];
+  return { week: data.weeks[weekId], created: false };
 }
 
 export function syncWeekScheduledSnapshots(
   data: TakmirWorkspaceData,
   weekId: string,
-): void {
-  const week = ensureWeekRecord(data, weekId);
+): WeekLogRecord {
+  const { week } = ensureWeekRecord(data, weekId);
   for (const day of WEEKLY_CYCLE_DAYS) {
     const daySched: DayMasterSchedule | undefined = data.masterSchedule[day];
     if (!daySched) continue;
@@ -658,42 +658,261 @@ export function syncWeekScheduledSnapshots(
       week.slots[key] = existing;
     }
   }
+  return week;
 }
 
-export function readWorkspaceStore(): TakmirWorkspaceData {
-  try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
-    if (!fs.existsSync(DB_FILE)) {
-      const initial = sanitizeWorkspaceNames(createInitialWorkspace());
-      writeWorkspaceStore(initial);
-      return initial;
-    }
-    const raw = fs.readFileSync(DB_FILE, 'utf-8');
-    const parsed = JSON.parse(raw) as TakmirWorkspaceData;
-    const migrated = migrateWorkspaceIfNeeded(parsed);
-    const currentWeekId = getFridayWeekStartISO(new Date());
-    ensureWeekRecord(parsed, currentWeekId);
-    const clean = sanitizeWorkspaceNames(parsed);
-    if (migrated) {
-      writeWorkspaceStore(clean);
-    }
-    return clean;
-  } catch {
-    const fallback = sanitizeWorkspaceNames(createInitialWorkspace());
-    writeWorkspaceStore(fallback);
-    return fallback;
-  }
+function getWorkspaceDocRef() {
+  const db = getAdminFirestore();
+  return db.collection('workspaces').doc(WORKSPACE_DOC_ID);
 }
 
-export function writeWorkspaceStore(data: TakmirWorkspaceData): void {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-  data.schemaVersion = CURRENT_SCHEMA_VERSION;
+async function persistFullWorkspace(data: TakmirWorkspaceData): Promise<void> {
+  const db = getAdminFirestore();
+  const wsRef = getWorkspaceDocRef();
   const clean = sanitizeWorkspaceNames(data);
-  const tmpPath = `${DB_FILE}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(clean, null, 2), 'utf-8');
-  fs.renameSync(tmpPath, DB_FILE);
+  clean.schemaVersion = CURRENT_SCHEMA_VERSION;
+  const nowISO = new Date().toISOString();
+
+  const { weeks, ...meta } = clean;
+  const batch = db.batch();
+  batch.set(wsRef, { ...meta, updatedAt: nowISO });
+
+  for (const [weekId, weekRecord] of Object.entries(weeks)) {
+    const weekRef = wsRef.collection('weeks').doc(weekId);
+    batch.set(weekRef, { ...weekRecord, updatedAt: nowISO });
+  }
+
+  await batch.commit();
+}
+
+export async function readWorkspaceStore(requestedWeekId?: string): Promise<TakmirWorkspaceData> {
+  const wsRef = getWorkspaceDocRef();
+  const [wsSnap, weeksSnap] = await Promise.all([
+    wsRef.get(),
+    wsRef.collection('weeks').get(),
+  ]);
+
+  if (!wsSnap.exists) {
+    const initial = sanitizeWorkspaceNames(createInitialWorkspace());
+    await persistFullWorkspace(initial);
+    return initial;
+  }
+
+  const meta = wsSnap.data() as Omit<TakmirWorkspaceData, 'weeks'>;
+  const weeks: Record<string, WeekLogRecord> = {};
+  for (const docSnap of weeksSnap.docs) {
+    const w = docSnap.data() as WeekLogRecord;
+    weeks[docSnap.id] = w;
+  }
+
+  const workspace: TakmirWorkspaceData = {
+    schemaVersion: meta.schemaVersion || 1,
+    takmirList: Array.isArray(meta.takmirList) ? meta.takmirList : [...CORE_TAKMIR_DEFAULT],
+    guestList: Array.isArray(meta.guestList) ? meta.guestList : [...GUEST_IMAMS_DEFAULT],
+    prayerWindows:
+      Array.isArray(meta.prayerWindows) && meta.prayerWindows.length === 5
+        ? meta.prayerWindows
+        : [...DEFAULT_PRAYER_WINDOWS],
+    activeWeekId: meta.activeWeekId || getFridayWeekStartISO(new Date()),
+    masterSchedule: meta.masterSchedule || structuredClone(INITIAL_MASTER_SCHEDULE),
+    scheduleLastUpdatedAt: meta.scheduleLastUpdatedAt || new Date().toISOString(),
+    schedulePeriodLabel: meta.schedulePeriodLabel || 'Jadwal Induk Masjid (Aktif)',
+    weeks,
+  };
+
+  const migrated = migrateWorkspaceIfNeeded(workspace);
+  const currentWeekId = getFridayWeekStartISO(new Date());
+  const currentEnsured = ensureWeekRecord(workspace, currentWeekId);
+  const requestedEnsured = requestedWeekId
+    ? ensureWeekRecord(workspace, requestedWeekId)
+    : { week: currentEnsured.week, created: false };
+
+  const clean = sanitizeWorkspaceNames(workspace);
+
+  if (migrated) {
+    await persistFullWorkspace(clean);
+  } else {
+    const nowISO = new Date().toISOString();
+    const writes: Promise<unknown>[] = [];
+    if (currentEnsured.created) {
+      writes.push(
+        wsRef.collection('weeks').doc(currentWeekId).set({
+          ...currentEnsured.week,
+          updatedAt: nowISO,
+        }),
+      );
+    }
+    if (requestedWeekId && requestedWeekId !== currentWeekId && requestedEnsured.created) {
+      writes.push(
+        wsRef.collection('weeks').doc(requestedWeekId).set({
+          ...requestedEnsured.week,
+          updatedAt: nowISO,
+        }),
+      );
+    }
+    if (writes.length > 0) {
+      await Promise.all(writes);
+    }
+  }
+
+  return clean;
+}
+
+export async function selectOrInitWeek(
+  weekId: string,
+  rotation?: MuadzinRotation,
+): Promise<TakmirWorkspaceData> {
+  const data = await readWorkspaceStore(weekId);
+  const wsRef = getWorkspaceDocRef();
+  const weekRef = wsRef.collection('weeks').doc(weekId);
+  const { week } = ensureWeekRecord(data, weekId);
+
+  if (rotation === 'K1' || rotation === 'K2') {
+    week.rotation = rotation;
+    syncWeekScheduledSnapshots(data, weekId);
+  }
+  data.activeWeekId = weekId;
+
+  const nowISO = new Date().toISOString();
+  await Promise.all([
+    wsRef.update({ activeWeekId: weekId, updatedAt: nowISO }),
+    weekRef.set({ ...week, updatedAt: nowISO }),
+  ]);
+
+  return data;
+}
+
+export async function savePrayerSlotLog(
+  weekId: string,
+  slot: PrayerSlotLog,
+): Promise<TakmirWorkspaceData> {
+  const data = await readWorkspaceStore(weekId);
+  const wsRef = getWorkspaceDocRef();
+  const weekRef = wsRef.collection('weeks').doc(weekId);
+  const { week } = ensureWeekRecord(data, weekId);
+  const key = `${slot.day}::${slot.prayer}`;
+
+  const sanitizedSlot: PrayerSlotLog = {
+    ...slot,
+    muadzin: {
+      ...slot.muadzin,
+      scheduledName: sanitizePersonName(slot.muadzin.scheduledName),
+      actualName: sanitizePersonName(slot.muadzin.actualName),
+      actualAdzan: sanitizePersonName(slot.muadzin.actualAdzan),
+      actualIqomah: sanitizePersonName(slot.muadzin.actualIqomah),
+    },
+    imamSholat: {
+      ...slot.imamSholat,
+      scheduledImamUtama: sanitizePersonName(slot.imamSholat.scheduledImamUtama),
+      scheduledBadal: sanitizePersonName(slot.imamSholat.scheduledBadal),
+      actualName: sanitizePersonName(slot.imamSholat.actualName),
+    },
+    updatedAt: new Date().toISOString(),
+  };
+
+  week.slots[key] = sanitizedSlot;
+  await weekRef.update(
+    new FieldPath('slots', key),
+    sanitizedSlot,
+    new FieldPath('updatedAt'),
+    new Date().toISOString(),
+  );
+
+  return data;
+}
+
+export async function updateWorkspaceSettings(patch: {
+  prayerWindows?: PrayerWindow[];
+  guestList?: string[];
+  takmirList?: string[];
+}): Promise<TakmirWorkspaceData> {
+  const data = await readWorkspaceStore();
+  const wsRef = getWorkspaceDocRef();
+  const updateFields: Record<string, unknown> = {
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (Array.isArray(patch.prayerWindows) && patch.prayerWindows.length === 5) {
+    data.prayerWindows = patch.prayerWindows;
+    updateFields.prayerWindows = patch.prayerWindows;
+  }
+  if (Array.isArray(patch.guestList)) {
+    data.guestList = Array.from(
+      new Set(patch.guestList.map((n) => sanitizePersonName(n)).filter(Boolean)),
+    );
+    updateFields.guestList = data.guestList;
+  }
+  if (Array.isArray(patch.takmirList) && patch.takmirList.length > 0) {
+    data.takmirList = Array.from(
+      new Set(patch.takmirList.map((n) => sanitizePersonName(n)).filter(Boolean)),
+    );
+    updateFields.takmirList = data.takmirList;
+  }
+
+  await wsRef.update(updateFields);
+  return data;
+}
+
+export async function applyMasterSchedule(payload: {
+  masterSchedule: MasterScheduleByDay;
+  periodLabel?: string;
+  rotation?: MuadzinRotation;
+  weekId?: string;
+}): Promise<TakmirWorkspaceData> {
+  const data = await readWorkspaceStore();
+  data.masterSchedule = payload.masterSchedule;
+  data.scheduleLastUpdatedAt = new Date().toISOString();
+  if (payload.periodLabel) {
+    data.schedulePeriodLabel = payload.periodLabel.trim();
+  }
+
+  const targetWeekId = payload.weekId || data.activeWeekId;
+  const { week } = ensureWeekRecord(data, targetWeekId);
+  if (payload.rotation === 'K1' || payload.rotation === 'K2') {
+    week.rotation = payload.rotation;
+  }
+  syncWeekScheduledSnapshots(data, targetWeekId);
+
+  const coreSet = new Set(data.takmirList.map((n) => n.toLowerCase()));
+  const guestSet = new Set(data.guestList);
+  for (const day of WEEKLY_CYCLE_DAYS) {
+    const ds = data.masterSchedule[day];
+    if (!ds) continue;
+    const candidates = [
+      ds.Subuh.muadzinK1,
+      ds.Subuh.muadzinK2,
+      ds.Subuh.imam,
+      ds.Subuh.badal,
+      ...(['Dzuhur', 'Ashar', 'Maghrib', 'Isya'] as const).flatMap((p) => [
+        ds[p].muadzin,
+        ds[p].imam,
+        ds[p].badal,
+      ]),
+    ];
+    for (const raw of candidates) {
+      const clean = sanitizePersonName(raw);
+      if (clean && !coreSet.has(clean.toLowerCase())) {
+        guestSet.add(clean);
+      }
+    }
+  }
+  data.guestList = Array.from(guestSet);
+  sanitizeWorkspaceNames(data);
+
+  const wsRef = getWorkspaceDocRef();
+  const weekRef = wsRef.collection('weeks').doc(targetWeekId);
+  const nowISO = new Date().toISOString();
+
+  await Promise.all([
+    wsRef.update({
+      masterSchedule: data.masterSchedule,
+      scheduleLastUpdatedAt: data.scheduleLastUpdatedAt,
+      schedulePeriodLabel: data.schedulePeriodLabel,
+      guestList: data.guestList,
+      updatedAt: nowISO,
+    }),
+    weekRef.set({ ...week, updatedAt: nowISO }),
+  ]);
+
+  return data;
 }

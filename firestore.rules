@@ -1,0 +1,28 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // All reads and writes go through the authenticated backend (firebase-admin).
+    // Direct client SDK access is strictly denied across all operations.
+    match /workspaces/{workspaceId} {
+      allow get: if isValidId(workspaceId) && false;
+      allow list: if false;
+      allow create, update, delete: if isValidId(workspaceId) && false;
+
+      match /weeks/{weekId} {
+        allow get: if isValidId(workspaceId) && isValidId(weekId) && false;
+        allow list: if isValidId(workspaceId) && false;
+        allow create, update, delete: if isValidId(workspaceId) && isValidId(weekId) && false;
+      }
+    }
+  }
+}

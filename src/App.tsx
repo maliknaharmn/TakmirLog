@@ -37,7 +37,10 @@ export default function App() {
         return;
       }
       if (!res.ok) {
-        throw new Error('Gagal memuat data jadwal dari server.');
+        const errPayload = await res.json().catch(() => ({}));
+        throw new Error(
+          errPayload.error || 'Gagal memuat data jadwal dari server.',
+        );
       }
       const data = (await res.json()) as TakmirWorkspaceData;
       setWorkspace(data);

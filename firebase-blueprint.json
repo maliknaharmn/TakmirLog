@@ -1,0 +1,122 @@
+{
+  "entities": {
+    "TakmirWorkspace": {
+      "title": "TakmirWorkspace",
+      "description": "Konfigurasi utama TakmirLog meliputi daftar Takmir Muda, daftar Imam Tamu, rentang waktu sholat, pekan aktif, dan jadwal induk mingguan.",
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "type": "number",
+          "description": "Versi skema data TakmirLog."
+        },
+        "takmirList": {
+          "type": "array",
+          "description": "Daftar 12 anggota Takmir Muda yang masuk perhitungan evaluasi skor."
+        },
+        "guestList": {
+          "type": "array",
+          "description": "Daftar Imam Umum / Imam Tamu termasuk Bpk-bpk dan Khatib yang tidak masuk skor."
+        },
+        "prayerWindows": {
+          "type": "array",
+          "description": "Rentang jam deteksi otomatis waktu sholat (Subuh, Dzuhur, Ashar, Maghrib, Isya)."
+        },
+        "activeWeekId": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 20,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Tanggal hari Jumat awal pekan aktif dalam format YYYY-MM-DD."
+        },
+        "masterSchedule": {
+          "type": "object",
+          "description": "Jadwal induk 7 hari (Senin-Ahad) untuk 5 waktu sholat dan tugas tambahan."
+        },
+        "scheduleLastUpdatedAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Timestamp ISO pembaruan jadwal induk terakhir."
+        },
+        "schedulePeriodLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Label periode jadwal induk aktif."
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Timestamp ISO pembaruan dokumen."
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "takmirList",
+        "guestList",
+        "prayerWindows",
+        "activeWeekId",
+        "masterSchedule",
+        "scheduleLastUpdatedAt",
+        "schedulePeriodLabel"
+      ]
+    },
+    "WeekLogRecord": {
+      "title": "WeekLogRecord",
+      "description": "Catatan realisasi log sholat per pekan (Jumat-Kamis) beserta rotasi K1/K2 Subuh dan 35 slot sholat.",
+      "type": "object",
+      "properties": {
+        "weekId": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 20,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "ID pekan (tanggal Jumat awal pekan YYYY-MM-DD)."
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Label rentang tanggal pekan."
+        },
+        "startDateISO": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 20,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Tanggal mulai pekan (Jumat)."
+        },
+        "rotation": {
+          "type": "string",
+          "enum": ["K1", "K2"],
+          "description": "Rotasi muadzin Subuh pekan ini (K1 ganjil atau K2 genap)."
+        },
+        "slots": {
+          "type": "object",
+          "description": "Peta 35 slot sholat (Hari::WaktuSholat) berisi log muadzin dan imamSholat."
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Timestamp ISO pembaruan dokumen pekan."
+        }
+      },
+      "required": [
+        "weekId",
+        "label",
+        "startDateISO",
+        "rotation",
+        "slots"
+      ]
+    }
+  },
+  "firestore": {
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/TakmirWorkspace" },
+      "description": "Dokumen konfigurasi dan jadwal induk masjid (default: 'default')."
+    },
+    "/workspaces/{workspaceId}/weeks/{weekId}": {
+      "schema": { "$ref": "#/entities/WeekLogRecord" },
+      "description": "Subkoleksi log realisasi sholat mingguan per pekan (Jumat-Kamis)."
+    }
+  }
+}
