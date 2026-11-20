@@ -180,7 +180,7 @@ export default function App() {
     { id: 'today', label: 'Log Hari Ini' },
     { id: 'matrix', label: 'Matriks Pekanan' },
     { id: 'evaluation', label: 'Evaluasi Takmir' },
-    { id: 'import', label: 'Scan Jadwal AI' },
+    { id: 'import', label: 'Scan Jadwal' },
   ];
 
   if (loadingWorkspace && !workspace) {

@@ -1,7 +1,6 @@
 import crypto from 'crypto';
 import dotenv from 'dotenv';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
-import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import {
   type DayName,
   type ExtractedField,
@@ -102,19 +101,8 @@ function requirePinAuth(req: Request, res: Response, next: NextFunction): void {
   next();
 }
 
-function createGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY belum dikonfigurasi pada server.');
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
+function getPythonOcrUrl(): string {
+  return String(process.env.PYTHON_OCR_URL || '').trim().replace(/\/+$/, '');
 }
 
 function sanitizeExtractedField(
@@ -285,6 +273,7 @@ export function createApiApp(): Express {
         storage: 'firestore',
         projectId: target.projectId,
         databaseId: target.databaseId,
+        pythonOcrConfigured: Boolean(getPythonOcrUrl()),
       });
     } catch (err: unknown) {
       res.status(500).json({
@@ -396,176 +385,48 @@ export function createApiApp(): Express {
     }
   });
 
-  // AI Photo Schedule Extraction endpoint
+  // Optional Python FastAPI (cv2 + numpy + easyocr + Counter) Schedule Extraction Proxy
   app.post('/api/schedule/extract', requirePinAuth, async (req: Request, res: Response) => {
     try {
+      const pythonUrl = getPythonOcrUrl();
+      if (!pythonUrl) {
+        res.status(501).json({
+          error:
+            'Backend Python FastAPI (PYTHON_OCR_URL) belum dikonfigurasi. Gunakan ekstraksi CV & OCR langsung di browser atau impor hasil JSON dari python/extract_schedule.py.',
+        });
+        return;
+      }
+
       const imageBase64 = String(req.body?.imageBase64 || '');
-      const mimeType = String(req.body?.mimeType || 'image/jpeg');
       if (!imageBase64) {
         res.status(400).json({ error: 'File foto jadwal tidak ditemukan.' });
         return;
       }
 
-      const cleanBase64 = imageBase64.includes(',')
-        ? imageBase64.split(',')[1]
-        : imageBase64;
+      const roster = Array.isArray(req.body?.roster)
+        ? req.body.roster.map((item: unknown) => String(item).trim()).filter(Boolean)
+        : undefined;
 
-      const ai = createGeminiClient();
+      const upstream = await fetch(`${pythonUrl}/extract`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageBase64, roster }),
+        signal: AbortSignal.timeout(55000),
+      });
 
-      const prompt = `Anda adalah sistem ekstraksi jadwal ibadah masjid yang sangat teliti.
-Baca foto tabel jadwal cetak ini sesuai panduan visual berikut:
-1. Kolom hari biasanya berisi Senin, Selasa, Rabu, Kamis, Jum'at (Jumat), Sabtu, Ahad (Minggu). Petakan ke kunci: Senin, Selasa, Rabu, Kamis, Jumat, Sabtu, Ahad.
-2. Untuk WAKTU SUBUH:
-   - Kolom kiri atas (warna ungu / Adzan Subuh K1) -> muadzinK1
-   - Kolom kiri bawah (warna kuning / Adzan Subuh K2) -> muadzinK2
-   - Kolom kanan atas (warna biru tua / IMAM) -> imam
-   - Kolom kanan bawah (warna biru muda / BADAL) -> badal
-3. Untuk WAKTU DZUHUR, ASHAR, MAGHRIB, ISYA:
-   - Kolom kiri (warna biru muda / Adzan) -> muadzin
-   - Kolom kanan atas (warna biru tua / IMAM) -> imam (sering tertulis "Bpk-bpk" atau "Khatib" pada hari Jumat Dzuhur).
-   - Kolom kanan bawah (warna biru muda / BADAL) -> badal
-4. Untuk TUGAS TAMBAHAN di bagian bawah:
-   - Hadits Subuh -> haditsSubuh
-   - MC, Poster, Streamer -> array item dengan label tag di sebelah nama seperti "s", "m", "j", "p" (jika tidak ada tag, label "").
-   - Piket -> piket (gabungkan dengan " | " jika lebih dari satu nama, mis. "Fadel | Raihan").
-5. PENANGANAN DATA TIDAK JELAS / HILANG:
-   - Jika sel berisi "-", kosong, terpotong di tepi foto, buram, atau berisi singkatan meragukan (mis. "AAW/Arga/Nabil"), wajib beri confidence "low" atau "missing" dan jelaskan alasannya di field note, serta cantumkan ringkasannya di array warnings.
-   - Jika tanggal atau periode cetak terlihat di foto, isi detectedDates dan detectedPeriodLabel; jika tidak ada tanggal tercetak di foto, beri warnings bahwa tanggal tidak tertera pada foto.`;
-
-      const jsonPrompt = `${prompt}
-
-Kembalikan HANYA objek JSON ringkas (string langsung per sel agar cepat, tanpa objek bersarang untuk confidence di tiap sel):
-{
-  "detectedPeriodLabel": "Jadwal Mingguan Masjid (atau teks periode jika tertera di foto)",
-  "detectedDates": ["tanggal jika tertera, atau []"],
-  "detectedRotationHint": "K1" | "K2" | "unknown",
-  "warnings": ["daftar peringatan sel buram/terpotong/kosong/tanpa tanggal"],
-  "uncertainCells": [{"day":"Rabu","slot":"extraTasks.streamer","reason":"singkatan meragukan"}],
-  "days": {
-    "Senin": {
-      "Subuh": {"muadzinK1":"","muadzinK2":"","imam":"","badal":""},
-      "Dzuhur": {"muadzin":"","imam":"","badal":""},
-      "Ashar": {"muadzin":"","imam":"","badal":""},
-      "Maghrib": {"muadzin":"","imam":"","badal":""},
-      "Isya": {"muadzin":"","imam":"","badal":""},
-      "extraTasks": {
-        "haditsSubuh": "",
-        "mc": [{"label":"s","name":""}],
-        "poster": [{"label":"","name":""}],
-        "streamer": [{"label":"m","name":""}],
-        "piket": "Nama1 | Nama2"
-      }
-    },
-    "Selasa": { "...struktur sama..." },
-    "Rabu": { "...struktur sama..." },
-    "Kamis": { "...struktur sama..." },
-    "Jumat": { "...struktur sama..." },
-    "Sabtu": { "...struktur sama..." },
-    "Ahad": { "...struktur sama..." }
-  }
-}
-Gunakan "" untuk sel yang kosong atau "-". Pastikan seluruh 7 hari (Senin..Ahad) terisi.`;
-
-      const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-      const extractErrorInfo = (err: unknown): { status: number; message: string } => {
-        const raw = err instanceof Error ? err.message : String(err || 'Gagal mengekstrak foto jadwal.');
-        let parsedMsg = raw;
-        let code = 500;
-        try {
-          const obj = JSON.parse(raw) as { error?: { code?: number; message?: string; status?: string } };
-          if (obj?.error) {
-            code = obj.error.code || 500;
-            parsedMsg = obj.error.message || raw;
-          }
-        } catch {
-          if (raw.includes('503') || raw.includes('UNAVAILABLE')) code = 503;
-          else if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED')) code = 429;
-          else if (raw.includes('403') || raw.includes('PERMISSION_DENIED')) code = 403;
-          else if (raw.includes('400') || raw.includes('API_KEY_INVALID')) code = 400;
-        }
-        if (code === 503) {
-          return {
-            status: 503,
-            message: 'Server AI Gemini sedang mengalami lonjakan trafik sementara (503). Silakan klik ulang scan beberapa detik lagi.',
-          };
-        }
-        if (code === 429) {
-          return {
-            status: 429,
-            message: 'Kuota permintaan AI sementara terlampaui (429). Tunggu sebentar atau periksa kuota GEMINI_API_KEY.',
-          };
-        }
-        if (code === 403 || (code === 400 && (raw.includes('API_KEY_INVALID') || parsedMsg.toLowerCase().includes('api key')))) {
-          return {
-            status: code,
-            message: `Konfigurasi GEMINI_API_KEY ditolak (${code}): ${parsedMsg}`,
-          };
-        }
-        return { status: code, message: parsedMsg };
-      };
-
-      const attempts: Array<{ model: string; thinkingLevel?: ThinkingLevel; delayMs: number }> = [
-        { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, delayMs: 0 },
-        { model: 'gemini-3.1-flash-lite', delayMs: 250 },
-      ];
-
-      let responseText = '';
-      let lastError: unknown = null;
-
-      for (const attempt of attempts) {
-        if (attempt.delayMs > 0) {
-          await sleep(attempt.delayMs);
-        }
-        try {
-          const response = await ai.models.generateContent({
-            model: attempt.model,
-            contents: {
-              parts: [
-                { inlineData: { mimeType, data: cleanBase64 } },
-                { text: jsonPrompt },
-              ],
-            },
-            config: {
-              ...(attempt.thinkingLevel
-                ? { thinkingConfig: { thinkingLevel: attempt.thinkingLevel } }
-                : {}),
-              responseMimeType: 'application/json',
-              abortSignal: AbortSignal.timeout(15000),
-            },
-          });
-          responseText = (response.text || '{}')
-            .trim()
-            .replace(/^```json\s*/i, '')
-            .replace(/^```\s*/i, '')
-            .replace(/\s*```$/i, '')
-            .trim();
-          lastError = null;
-          break;
-        } catch (err: unknown) {
-          lastError = err;
-          const info = extractErrorInfo(err);
-          if (
-            info.status !== 503 &&
-            info.status !== 429 &&
-            info.status < 500 &&
-            !(err instanceof Error && err.name === 'TimeoutError')
-          ) {
-            break;
-          }
-        }
-      }
-
-      if (lastError) {
-        const info = extractErrorInfo(lastError);
-        res.status(info.status).json({ error: info.message });
+      const text = await upstream.text();
+      if (!upstream.ok) {
+        res.status(upstream.status).json({
+          error: `Layanan Python FastAPI OCR mengembalikan status ${upstream.status}: ${text.slice(0, 200)}`,
+        });
         return;
       }
 
-      const parsed = JSON.parse(responseText || '{}') as Record<string, unknown>;
+      const parsed = JSON.parse(text || '{}') as Record<string, unknown>;
       const normalized = normalizeExtractedSchedule(parsed);
       res.json(normalized);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Gagal mengekstrak foto jadwal.';
+      const message = err instanceof Error ? err.message : 'Gagal menghubungi layanan Python FastAPI OCR.';
       res.status(500).json({ error: message });
     }
   });

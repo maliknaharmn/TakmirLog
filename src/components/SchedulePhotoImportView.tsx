@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
-  FileImage,
+  FileJson,
   Loader2,
   Sparkles,
   Upload,
@@ -18,7 +18,10 @@ import {
   type TakmirWorkspaceData,
 } from '../shared/types.ts';
 import { sanitizePersonName } from '../shared/evaluation.ts';
-import { apiFetch } from '../shared/authClient.ts';
+import {
+  extractScheduleWithCvOcr,
+  type OcrProgressUpdate,
+} from '../utils/scheduleOcrExtractor.ts';
 
 interface SchedulePhotoImportViewProps {
   workspace: TakmirWorkspaceData;
@@ -30,8 +33,6 @@ interface SchedulePhotoImportViewProps {
   }) => Promise<void>;
   onAppliedSuccess: () => void;
 }
-
-const SAMPLE_SCHEDULE_URL = '/assets/aistudio/PHOTO-2026-11-10-21-57-08_e6f633fb.jpg';
 
 function toMasterSchedule(extracted: ExtractedScheduleResult): MasterScheduleByDay {
   const out = {} as MasterScheduleByDay;
@@ -100,9 +101,14 @@ export const SchedulePhotoImportView: React.FC<SchedulePhotoImportViewProps> = (
   onAppliedSuccess,
 }) => {
   const [previewSrc, setPreviewSrc] = useState<string>('');
-  const [mimeType, setMimeType] = useState<string>('image/jpeg');
   const [extracting, setExtracting] = useState(false);
   const [extractError, setExtractError] = useState('');
+  const [progress, setProgress] = useState<OcrProgressUpdate>({
+    percent: 0,
+    stage:
+      'Sistem sedang membaca setiap baris warna, shift sholat, dan mendeteksi sel yang terpotong atau tidak jelas...',
+    detail: '',
+  });
   const [extracted, setExtracted] = useState<ExtractedScheduleResult | null>(null);
   const [targetRotation, setTargetRotation] = useState<MuadzinRotation>(
     workspace.weeks[workspace.activeWeekId]?.rotation || 'K1',
@@ -110,85 +116,28 @@ export const SchedulePhotoImportView: React.FC<SchedulePhotoImportViewProps> = (
   const [periodLabel, setPeriodLabel] = useState('');
   const [applying, setApplying] = useState(false);
 
-  const compressImageIfNeeded = (
-    rawDataUrl: string,
-    fallbackMime: string,
-  ): Promise<{ dataUrl: string; mime: string }> => {
-    return new Promise((resolve) => {
-      const img = new Image();
-      img.onload = () => {
-        const maxDim = 1600;
-        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-        const targetW = Math.max(1, Math.round(img.width * scale));
-        const targetH = Math.max(1, Math.round(img.height * scale));
-        // Skip re-encoding if already reasonably sized
-        if (scale === 1 && rawDataUrl.length < 1_200_000) {
-          resolve({ dataUrl: rawDataUrl, mime: fallbackMime });
-          return;
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = targetW;
-        canvas.height = targetH;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve({ dataUrl: rawDataUrl, mime: fallbackMime });
-          return;
-        }
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, targetW, targetH);
-        ctx.drawImage(img, 0, 0, targetW, targetH);
-        const compressed = canvas.toDataURL('image/jpeg', 0.85);
-        resolve({ dataUrl: compressed, mime: 'image/jpeg' });
-      };
-      img.onerror = () => resolve({ dataUrl: rawDataUrl, mime: fallbackMime });
-      img.src = rawDataUrl;
-    });
-  };
+  const knownRoster = useMemo(
+    () => Array.from(new Set([...workspace.takmirList, ...workspace.guestList])),
+    [workspace.takmirList, workspace.guestList],
+  );
 
-  const runExtraction = async (base64DataUrl: string, mime: string) => {
+  const runExtraction = async (base64DataUrl: string) => {
     setExtracting(true);
     setExtractError('');
+    setProgress({
+      percent: 2,
+      stage:
+        'Sistem sedang membaca setiap baris warna, shift sholat, dan mendeteksi sel yang terpotong atau tidak jelas...',
+      detail: 'Memulai analisis gambar jadwal',
+    });
+
     try {
-      const prepared = await compressImageIfNeeded(base64DataUrl, mime);
-      const res = await apiFetch('/api/schedule/extract', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageBase64: prepared.dataUrl,
-          mimeType: prepared.mime,
-        }),
-      });
-      const rawText = await res.text();
-      let data: Record<string, unknown> | null = null;
-      try {
-        data = JSON.parse(rawText) as Record<string, unknown>;
-      } catch {
-        data = null;
-      }
+      const result = await extractScheduleWithCvOcr(
+        base64DataUrl,
+        knownRoster,
+        (update) => setProgress(update),
+      );
 
-      if (!res.ok) {
-        if (res.status === 413) {
-          setExtractError('Ukuran foto terlalu besar untuk server (413). Coba foto dengan resolusi lebih kecil.');
-        } else if (res.status === 504) {
-          setExtractError('Waktu proses AI habis di server (504). Silakan coba ulang scan foto.');
-        } else if (res.status === 401) {
-          setExtractError('Sesi perangkat belum terverifikasi (401). Muat ulang halaman dan masukkan PIN TAKM1R.');
-        } else {
-          const msg =
-            (data && typeof data.error === 'string' && data.error) ||
-            rawText.slice(0, 180) ||
-            `Gagal mengekstrak foto jadwal (HTTP ${res.status}).`;
-          setExtractError(msg);
-        }
-        return;
-      }
-
-      if (!data) {
-        setExtractError('Respon server tidak valid saat membaca foto jadwal.');
-        return;
-      }
-
-      const result = data as unknown as ExtractedScheduleResult;
       setExtracted(result);
       setPeriodLabel(result.detectedPeriodLabel || 'Jadwal Terbaru');
       if (result.detectedRotationHint === 'K1' || result.detectedRotationHint === 'K2') {
@@ -198,8 +147,8 @@ export const SchedulePhotoImportView: React.FC<SchedulePhotoImportViewProps> = (
       const msg = err instanceof Error ? err.message : '';
       setExtractError(
         msg
-          ? `Gagal menghubungi layanan AI: ${msg}`
-          : 'Terjadi kesalahan jaringan saat menghubungi layanan AI.',
+          ? `Gagal membaca foto jadwal: ${msg}`
+          : 'Terjadi kesalahan saat menganalisis struktur tabel dan teks pada foto jadwal.',
       );
     } finally {
       setExtracting(false);
@@ -212,35 +161,49 @@ export const SchedulePhotoImportView: React.FC<SchedulePhotoImportViewProps> = (
     reader.onload = () => {
       const dataUrl = String(reader.result || '');
       setPreviewSrc(dataUrl);
-      setMimeType(file.type || 'image/jpeg');
       setExtracted(null);
-      runExtraction(dataUrl, file.type || 'image/jpeg');
+      runExtraction(dataUrl);
     };
     reader.readAsDataURL(file);
   };
 
-  const handleLoadSample = async () => {
-    setExtracting(true);
+  const handleJsonImport = (file: File | undefined) => {
+    if (!file) return;
     setExtractError('');
-    try {
-      const resp = await fetch(SAMPLE_SCHEDULE_URL);
-      if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status}`);
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result || '{}')) as ExtractedScheduleResult;
+        if (!parsed || !parsed.days || typeof parsed.days !== 'object') {
+          throw new Error('Format JSON tidak memiliki struktur "days" yang valid.');
+        }
+        const normalized: ExtractedScheduleResult = {
+          detectedPeriodLabel: parsed.detectedPeriodLabel || 'Jadwal Mingguan Masjid',
+          detectedDates: Array.isArray(parsed.detectedDates) ? parsed.detectedDates : [],
+          detectedRotationHint:
+            parsed.detectedRotationHint === 'K1' || parsed.detectedRotationHint === 'K2'
+              ? parsed.detectedRotationHint
+              : 'unknown',
+          warnings: Array.isArray(parsed.warnings) ? parsed.warnings : [],
+          days: parsed.days,
+        };
+        setExtracted(normalized);
+        setPeriodLabel(normalized.detectedPeriodLabel);
+        if (
+          normalized.detectedRotationHint === 'K1' ||
+          normalized.detectedRotationHint === 'K2'
+        ) {
+          setTargetRotation(normalized.detectedRotationHint);
+        }
+      } catch (err: unknown) {
+        setExtractError(
+          err instanceof Error
+            ? `File JSON tidak valid: ${err.message}`
+            : 'Gagal membaca file JSON jadwal.',
+        );
       }
-      const blob = await resp.blob();
-      const reader = new FileReader();
-      reader.onload = () => {
-        const dataUrl = String(reader.result || '');
-        setPreviewSrc(dataUrl);
-        setMimeType(blob.type || 'image/jpeg');
-        setExtracted(null);
-        runExtraction(dataUrl, blob.type || 'image/jpeg');
-      };
-      reader.readAsDataURL(blob);
-    } catch {
-      setExtracting(false);
-      setExtractError('Gagal memuat foto contoh jadwal.');
-    }
+    };
+    reader.readAsText(file);
   };
 
   const updateFieldValue = (
@@ -347,21 +310,24 @@ export const SchedulePhotoImportView: React.FC<SchedulePhotoImportViewProps> = (
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 mb-5">
           <div>
             <h2 className="text-lg font-bold text-slate-900">
-              Update Jadwal dari Foto Cetak (Ekstraksi AI)
+              Update Jadwal dari Foto Cetak &amp; Impor JSON
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Unggah foto tabel jadwal cetak. AI membaca warna &amp; posisi kolom secara otomatis, lalu menampilkan layar tinjauan sebelum menimpa jadwal aktif.
+              Unggah foto jadwal cetak atau impor file JSON jadwal, lalu tinjau dan konfirmasi tabel sebelum menimpa jadwal aktif.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={handleLoadSample}
-            disabled={extracting}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-60 whitespace-nowrap shrink-0"
-          >
-            <FileImage className="h-4 w-4 text-teal-700" />
-            Uji dengan Foto Jadwal Contoh
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap">
+              <FileJson className="h-4 w-4 text-teal-700" />
+              <span>Impor JSON</span>
+              <input
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                onChange={(e) => handleJsonImport(e.target.files?.[0])}
+              />
+            </label>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
@@ -377,13 +343,13 @@ export const SchedulePhotoImportView: React.FC<SchedulePhotoImportViewProps> = (
               Pilih atau seret foto jadwal cetak
             </span>
             <span className="text-xs text-slate-500 mt-1">
-              Format JPG, PNG, atau WEBP · Otomatis menandai sel buram atau terpotong
+              Format JPG, PNG, atau WEBP · Proses CV &amp; OCR tanpa kuota AI
             </span>
           </label>
 
           <div className="lg:col-span-7 border border-slate-200 rounded-xl p-4 bg-slate-50/40 text-xs space-y-2.5">
             <div className="font-semibold text-slate-900">
-              Panduan Pembacaan Visual yang Dikenali AI:
+              Panduan Pembacaan Visual (HSV Warna &amp; Grid Kolom):
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-slate-600">
               <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-1">
@@ -405,11 +371,33 @@ export const SchedulePhotoImportView: React.FC<SchedulePhotoImportViewProps> = (
         </div>
 
         {extracting && (
-          <div className="mt-5 rounded-lg border border-teal-200 bg-teal-50 px-4 py-3 flex items-center gap-3 text-xs text-teal-900">
-            <Loader2 className="h-4 w-4 animate-spin text-teal-700 shrink-0" />
-            <span>
-              AI sedang membaca setiap baris warna, shift sholat, dan mendeteksi sel yang terpotong atau tidak jelas...
-            </span>
+          <div
+            role="status"
+            aria-live="polite"
+            className="mt-5 rounded-xl border border-teal-200 bg-teal-50 px-4 py-3.5 space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-3 text-xs text-teal-950">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Loader2 className="h-4 w-4 animate-spin text-teal-700 shrink-0" />
+                <span className="font-medium leading-snug">{progress.stage}</span>
+              </div>
+              <span className="font-mono tabular-nums font-bold text-sm text-teal-800 shrink-0">
+                {progress.percent}%
+              </span>
+            </div>
+
+            <div className="w-full h-2 rounded-full bg-teal-100 overflow-hidden">
+              <div
+                className="h-full bg-teal-700 transition-all duration-150 ease-out"
+                style={{ width: `${Math.max(2, Math.min(100, progress.percent))}%` }}
+              />
+            </div>
+
+            {progress.detail && (
+              <div className="text-[11px] text-teal-800 font-mono tabular-nums truncate">
+                {progress.detail}
+              </div>
+            )}
           </div>
         )}
 
