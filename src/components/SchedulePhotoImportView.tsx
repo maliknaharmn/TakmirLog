@@ -110,31 +110,97 @@ export const SchedulePhotoImportView: React.FC<SchedulePhotoImportViewProps> = (
   const [periodLabel, setPeriodLabel] = useState('');
   const [applying, setApplying] = useState(false);
 
+  const compressImageIfNeeded = (
+    rawDataUrl: string,
+    fallbackMime: string,
+  ): Promise<{ dataUrl: string; mime: string }> => {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 1600;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const targetW = Math.max(1, Math.round(img.width * scale));
+        const targetH = Math.max(1, Math.round(img.height * scale));
+        // Skip re-encoding if already reasonably sized
+        if (scale === 1 && rawDataUrl.length < 1_200_000) {
+          resolve({ dataUrl: rawDataUrl, mime: fallbackMime });
+          return;
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve({ dataUrl: rawDataUrl, mime: fallbackMime });
+          return;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, targetW, targetH);
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        const compressed = canvas.toDataURL('image/jpeg', 0.85);
+        resolve({ dataUrl: compressed, mime: 'image/jpeg' });
+      };
+      img.onerror = () => resolve({ dataUrl: rawDataUrl, mime: fallbackMime });
+      img.src = rawDataUrl;
+    });
+  };
+
   const runExtraction = async (base64DataUrl: string, mime: string) => {
     setExtracting(true);
     setExtractError('');
     try {
+      const prepared = await compressImageIfNeeded(base64DataUrl, mime);
       const res = await apiFetch('/api/schedule/extract', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          imageBase64: base64DataUrl,
-          mimeType: mime,
+          imageBase64: prepared.dataUrl,
+          mimeType: prepared.mime,
         }),
       });
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: Record<string, unknown> | null = null;
+      try {
+        data = JSON.parse(rawText) as Record<string, unknown>;
+      } catch {
+        data = null;
+      }
+
       if (!res.ok) {
-        setExtractError(data.error || 'Gagal mengekstrak foto jadwal.');
+        if (res.status === 413) {
+          setExtractError('Ukuran foto terlalu besar untuk server (413). Coba foto dengan resolusi lebih kecil.');
+        } else if (res.status === 504) {
+          setExtractError('Waktu proses AI habis di server (504). Silakan coba ulang scan foto.');
+        } else if (res.status === 401) {
+          setExtractError('Sesi perangkat belum terverifikasi (401). Muat ulang halaman dan masukkan PIN TAKM1R.');
+        } else {
+          const msg =
+            (data && typeof data.error === 'string' && data.error) ||
+            rawText.slice(0, 180) ||
+            `Gagal mengekstrak foto jadwal (HTTP ${res.status}).`;
+          setExtractError(msg);
+        }
         return;
       }
-      const result = data as ExtractedScheduleResult;
+
+      if (!data) {
+        setExtractError('Respon server tidak valid saat membaca foto jadwal.');
+        return;
+      }
+
+      const result = data as unknown as ExtractedScheduleResult;
       setExtracted(result);
       setPeriodLabel(result.detectedPeriodLabel || 'Jadwal Terbaru');
       if (result.detectedRotationHint === 'K1' || result.detectedRotationHint === 'K2') {
         setTargetRotation(result.detectedRotationHint);
       }
-    } catch {
-      setExtractError('Terjadi kesalahan jaringan saat menghubungi layanan AI.');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
+      setExtractError(
+        msg
+          ? `Gagal menghubungi layanan AI: ${msg}`
+          : 'Terjadi kesalahan jaringan saat menghubungi layanan AI.',
+      );
     } finally {
       setExtracting(false);
     }
@@ -158,6 +224,9 @@ export const SchedulePhotoImportView: React.FC<SchedulePhotoImportViewProps> = (
     setExtractError('');
     try {
       const resp = await fetch(SAMPLE_SCHEDULE_URL);
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
       const blob = await resp.blob();
       const reader = new FileReader();
       reader.onload = () => {

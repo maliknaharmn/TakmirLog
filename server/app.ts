@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import dotenv from 'dotenv';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import {
   type DayName,
   type ExtractedField,
@@ -118,27 +118,56 @@ function createGeminiClient(): GoogleGenAI {
 }
 
 function sanitizeExtractedField(
-  raw: Partial<ExtractedField> | undefined,
-  fallbackNote?: string,
+  raw: string | Partial<ExtractedField> | undefined,
+  uncertainNote?: string,
 ): ExtractedField {
-  const rawVal = (raw?.value ?? '').trim();
-  if (!rawVal || rawVal === '-' || rawVal === '—') {
+  const isObj = raw !== null && typeof raw === 'object';
+  const rawVal = String(isObj ? raw.value ?? '' : raw ?? '').trim();
+  const isBlank =
+    !rawVal ||
+    rawVal === '-' ||
+    rawVal === '—' ||
+    rawVal.toLowerCase() === 'missing' ||
+    rawVal.toLowerCase() === 'kosong';
+
+  if (isBlank) {
     return {
       value: '',
-      confidence: raw?.confidence === 'missing' ? 'missing' : (raw?.confidence ?? 'missing'),
-      note: raw?.note || fallbackNote || 'Kosong atau tidak terisi pada jadwal.',
+      confidence: 'missing',
+      note:
+        (isObj ? raw.note : undefined) ||
+        uncertainNote ||
+        'Kosong atau tidak terisi pada jadwal.',
     };
   }
+
+  const hasAmbiguity = Boolean(uncertainNote) || rawVal.includes('?') || rawVal.split('/').length >= 3;
+  const conf =
+    (isObj ? raw.confidence : undefined) ||
+    (hasAmbiguity ? 'low' : 'high');
+
   return {
     value: rawVal,
-    confidence: raw?.confidence ?? 'medium',
-    note: raw?.note,
+    confidence: conf,
+    note: (isObj ? raw.note : undefined) || uncertainNote,
   };
 }
 
 function normalizeExtractedSchedule(raw: Record<string, unknown>): ExtractedScheduleResult {
   const daysInput = (raw.days ?? {}) as Record<string, any>;
   const normalizedDays = {} as ExtractedScheduleResult['days'];
+
+  const uncertainMap = new Map<string, string>();
+  if (Array.isArray(raw.uncertainCells)) {
+    for (const item of raw.uncertainCells as Array<{ day?: string; slot?: string; reason?: string }>) {
+      if (item?.day && item?.slot) {
+        uncertainMap.set(`${item.day.toLowerCase()}::${item.slot.toLowerCase()}`, String(item.reason || 'Perlu verifikasi admin.'));
+      }
+    }
+  }
+
+  const getUncertain = (day: DayName, slotKey: string) =>
+    uncertainMap.get(`${day.toLowerCase()}::${slotKey.toLowerCase()}`);
 
   const findDayEntry = (day: DayName): any => {
     const candidates =
@@ -164,45 +193,50 @@ function normalizeExtractedSchedule(raw: Record<string, unknown>): ExtractedSche
 
     const normalizeTagList = (arr: any): { label: string; field: ExtractedField }[] => {
       if (!Array.isArray(arr)) return [];
-      return arr.map((item) => ({
-        label: String(item?.label ?? '').trim(),
-        field: sanitizeExtractedField(item?.field ?? item),
-      }));
+      return arr.map((item) => {
+        if (typeof item === 'string') {
+          return { label: '', field: sanitizeExtractedField(item) };
+        }
+        return {
+          label: String(item?.label ?? '').trim(),
+          field: sanitizeExtractedField(item?.field ?? item?.name ?? item),
+        };
+      });
     };
 
     normalizedDays[day] = {
       Subuh: {
-        muadzinK1: sanitizeExtractedField(subuh.muadzinK1),
-        muadzinK2: sanitizeExtractedField(subuh.muadzinK2),
-        imam: sanitizeExtractedField(subuh.imam),
-        badal: sanitizeExtractedField(subuh.badal),
+        muadzinK1: sanitizeExtractedField(subuh.muadzinK1, getUncertain(day, 'Subuh.muadzinK1')),
+        muadzinK2: sanitizeExtractedField(subuh.muadzinK2, getUncertain(day, 'Subuh.muadzinK2')),
+        imam: sanitizeExtractedField(subuh.imam, getUncertain(day, 'Subuh.imam')),
+        badal: sanitizeExtractedField(subuh.badal, getUncertain(day, 'Subuh.badal')),
       },
       Dzuhur: {
-        muadzin: sanitizeExtractedField(dzuhur.muadzin),
-        imam: sanitizeExtractedField(dzuhur.imam),
-        badal: sanitizeExtractedField(dzuhur.badal),
+        muadzin: sanitizeExtractedField(dzuhur.muadzin, getUncertain(day, 'Dzuhur.muadzin')),
+        imam: sanitizeExtractedField(dzuhur.imam, getUncertain(day, 'Dzuhur.imam')),
+        badal: sanitizeExtractedField(dzuhur.badal, getUncertain(day, 'Dzuhur.badal')),
       },
       Ashar: {
-        muadzin: sanitizeExtractedField(ashar.muadzin),
-        imam: sanitizeExtractedField(ashar.imam),
-        badal: sanitizeExtractedField(ashar.badal),
+        muadzin: sanitizeExtractedField(ashar.muadzin, getUncertain(day, 'Ashar.muadzin')),
+        imam: sanitizeExtractedField(ashar.imam, getUncertain(day, 'Ashar.imam')),
+        badal: sanitizeExtractedField(ashar.badal, getUncertain(day, 'Ashar.badal')),
       },
       Maghrib: {
-        muadzin: sanitizeExtractedField(maghrib.muadzin),
-        imam: sanitizeExtractedField(maghrib.imam),
-        badal: sanitizeExtractedField(maghrib.badal),
+        muadzin: sanitizeExtractedField(maghrib.muadzin, getUncertain(day, 'Maghrib.muadzin')),
+        imam: sanitizeExtractedField(maghrib.imam, getUncertain(day, 'Maghrib.imam')),
+        badal: sanitizeExtractedField(maghrib.badal, getUncertain(day, 'Maghrib.badal')),
       },
       Isya: {
-        muadzin: sanitizeExtractedField(isya.muadzin),
-        imam: sanitizeExtractedField(isya.imam),
-        badal: sanitizeExtractedField(isya.badal),
+        muadzin: sanitizeExtractedField(isya.muadzin, getUncertain(day, 'Isya.muadzin')),
+        imam: sanitizeExtractedField(isya.imam, getUncertain(day, 'Isya.imam')),
+        badal: sanitizeExtractedField(isya.badal, getUncertain(day, 'Isya.badal')),
       },
       extraTasks: {
-        haditsSubuh: sanitizeExtractedField(extra.haditsSubuh),
+        haditsSubuh: sanitizeExtractedField(extra.haditsSubuh, getUncertain(day, 'extraTasks.haditsSubuh')),
         mc: normalizeTagList(extra.mc),
         poster: normalizeTagList(extra.poster),
         streamer: normalizeTagList(extra.streamer),
-        piket: sanitizeExtractedField(extra.piket),
+        piket: sanitizeExtractedField(extra.piket, getUncertain(day, 'extraTasks.piket')),
       },
     };
   }
@@ -212,8 +246,14 @@ function normalizeExtractedSchedule(raw: Record<string, unknown>): ExtractedSche
       ? raw.detectedRotationHint
       : 'unknown';
 
+  const rawPeriod = String(raw.detectedPeriodLabel || '').trim();
+  const periodLabel =
+    !rawPeriod || rawPeriod.toLowerCase() === 'missing' || rawPeriod.toLowerCase() === 'none'
+      ? 'Jadwal Mingguan Masjid'
+      : rawPeriod;
+
   return {
-    detectedPeriodLabel: String(raw.detectedPeriodLabel || 'Jadwal Mingguan Masjid'),
+    detectedPeriodLabel: periodLabel,
     detectedDates: Array.isArray(raw.detectedDates) ? raw.detectedDates.map(String) : [],
     detectedRotationHint: rotationHint,
     warnings: Array.isArray(raw.warnings) ? raw.warnings.map(String) : [],
@@ -372,70 +412,6 @@ export function createApiApp(): Express {
 
       const ai = createGeminiClient();
 
-      const fieldSchema = {
-        type: Type.OBJECT,
-        properties: {
-          value: { type: Type.STRING },
-          confidence: {
-            type: Type.STRING,
-            description: 'high, medium, low, or missing',
-          },
-          note: { type: Type.STRING },
-        },
-        required: ['value', 'confidence'],
-      };
-
-      const taggedFieldSchema = {
-        type: Type.OBJECT,
-        properties: {
-          label: { type: Type.STRING, description: 'Shift tag e.g. s, m, j, p or empty' },
-          field: fieldSchema,
-        },
-        required: ['label', 'field'],
-      };
-
-      const regularPrayerSchema = {
-        type: Type.OBJECT,
-        properties: {
-          muadzin: fieldSchema,
-          imam: fieldSchema,
-          badal: fieldSchema,
-        },
-        required: ['muadzin', 'imam', 'badal'],
-      };
-
-      const daySchema = {
-        type: Type.OBJECT,
-        properties: {
-          Subuh: {
-            type: Type.OBJECT,
-            properties: {
-              muadzinK1: fieldSchema,
-              muadzinK2: fieldSchema,
-              imam: fieldSchema,
-              badal: fieldSchema,
-            },
-            required: ['muadzinK1', 'muadzinK2', 'imam', 'badal'],
-          },
-          Dzuhur: regularPrayerSchema,
-          Ashar: regularPrayerSchema,
-          Maghrib: regularPrayerSchema,
-          Isya: regularPrayerSchema,
-          extraTasks: {
-            type: Type.OBJECT,
-            properties: {
-              haditsSubuh: fieldSchema,
-              mc: { type: Type.ARRAY, items: taggedFieldSchema },
-              poster: { type: Type.ARRAY, items: taggedFieldSchema },
-              streamer: { type: Type.ARRAY, items: taggedFieldSchema },
-              piket: fieldSchema,
-            },
-            required: ['haditsSubuh', 'mc', 'poster', 'streamer', 'piket'],
-          },
-        },
-        required: ['Subuh', 'Dzuhur', 'Ashar', 'Maghrib', 'Isya', 'extraTasks'],
-      };
-
       const prompt = `Anda adalah sistem ekstraksi jadwal ibadah masjid yang sangat teliti.
 Baca foto tabel jadwal cetak ini sesuai panduan visual berikut:
 1. Kolom hari biasanya berisi Senin, Selasa, Rabu, Kamis, Jum'at (Jumat), Sabtu, Ahad (Minggu). Petakan ke kunci: Senin, Selasa, Rabu, Kamis, Jumat, Sabtu, Ahad.
@@ -456,52 +432,136 @@ Baca foto tabel jadwal cetak ini sesuai panduan visual berikut:
    - Jika sel berisi "-", kosong, terpotong di tepi foto, buram, atau berisi singkatan meragukan (mis. "AAW/Arga/Nabil"), wajib beri confidence "low" atau "missing" dan jelaskan alasannya di field note, serta cantumkan ringkasannya di array warnings.
    - Jika tanggal atau periode cetak terlihat di foto, isi detectedDates dan detectedPeriodLabel; jika tidak ada tanggal tercetak di foto, beri warnings bahwa tanggal tidak tertera pada foto.`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: {
-          parts: [
-            { inlineData: { mimeType, data: cleanBase64 } },
-            { text: prompt },
-          ],
-        },
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              detectedPeriodLabel: { type: Type.STRING },
-              detectedDates: { type: Type.ARRAY, items: { type: Type.STRING } },
-              detectedRotationHint: {
-                type: Type.STRING,
-                description: 'K1, K2, or unknown',
-              },
-              warnings: { type: Type.ARRAY, items: { type: Type.STRING } },
-              days: {
-                type: Type.OBJECT,
-                properties: {
-                  Senin: daySchema,
-                  Selasa: daySchema,
-                  Rabu: daySchema,
-                  Kamis: daySchema,
-                  Jumat: daySchema,
-                  Sabtu: daySchema,
-                  Ahad: daySchema,
-                },
-                required: ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Ahad'],
-              },
-            },
-            required: [
-              'detectedPeriodLabel',
-              'detectedDates',
-              'detectedRotationHint',
-              'warnings',
-              'days',
-            ],
-          },
-        },
-      });
+      const jsonPrompt = `${prompt}
 
-      const parsed = JSON.parse((response.text || '{}').trim()) as Record<string, unknown>;
+Kembalikan HANYA objek JSON ringkas (string langsung per sel agar cepat, tanpa objek bersarang untuk confidence di tiap sel):
+{
+  "detectedPeriodLabel": "Jadwal Mingguan Masjid (atau teks periode jika tertera di foto)",
+  "detectedDates": ["tanggal jika tertera, atau []"],
+  "detectedRotationHint": "K1" | "K2" | "unknown",
+  "warnings": ["daftar peringatan sel buram/terpotong/kosong/tanpa tanggal"],
+  "uncertainCells": [{"day":"Rabu","slot":"extraTasks.streamer","reason":"singkatan meragukan"}],
+  "days": {
+    "Senin": {
+      "Subuh": {"muadzinK1":"","muadzinK2":"","imam":"","badal":""},
+      "Dzuhur": {"muadzin":"","imam":"","badal":""},
+      "Ashar": {"muadzin":"","imam":"","badal":""},
+      "Maghrib": {"muadzin":"","imam":"","badal":""},
+      "Isya": {"muadzin":"","imam":"","badal":""},
+      "extraTasks": {
+        "haditsSubuh": "",
+        "mc": [{"label":"s","name":""}],
+        "poster": [{"label":"","name":""}],
+        "streamer": [{"label":"m","name":""}],
+        "piket": "Nama1 | Nama2"
+      }
+    },
+    "Selasa": { "...struktur sama..." },
+    "Rabu": { "...struktur sama..." },
+    "Kamis": { "...struktur sama..." },
+    "Jumat": { "...struktur sama..." },
+    "Sabtu": { "...struktur sama..." },
+    "Ahad": { "...struktur sama..." }
+  }
+}
+Gunakan "" untuk sel yang kosong atau "-". Pastikan seluruh 7 hari (Senin..Ahad) terisi.`;
+
+      const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+      const extractErrorInfo = (err: unknown): { status: number; message: string } => {
+        const raw = err instanceof Error ? err.message : String(err || 'Gagal mengekstrak foto jadwal.');
+        let parsedMsg = raw;
+        let code = 500;
+        try {
+          const obj = JSON.parse(raw) as { error?: { code?: number; message?: string; status?: string } };
+          if (obj?.error) {
+            code = obj.error.code || 500;
+            parsedMsg = obj.error.message || raw;
+          }
+        } catch {
+          if (raw.includes('503') || raw.includes('UNAVAILABLE')) code = 503;
+          else if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED')) code = 429;
+          else if (raw.includes('403') || raw.includes('PERMISSION_DENIED')) code = 403;
+          else if (raw.includes('400') || raw.includes('API_KEY_INVALID')) code = 400;
+        }
+        if (code === 503) {
+          return {
+            status: 503,
+            message: 'Server AI Gemini sedang mengalami lonjakan trafik sementara (503). Silakan klik ulang scan beberapa detik lagi.',
+          };
+        }
+        if (code === 429) {
+          return {
+            status: 429,
+            message: 'Kuota permintaan AI sementara terlampaui (429). Tunggu sebentar atau periksa kuota GEMINI_API_KEY.',
+          };
+        }
+        if (code === 403 || (code === 400 && (raw.includes('API_KEY_INVALID') || parsedMsg.toLowerCase().includes('api key')))) {
+          return {
+            status: code,
+            message: `Konfigurasi GEMINI_API_KEY ditolak (${code}): ${parsedMsg}`,
+          };
+        }
+        return { status: code, message: parsedMsg };
+      };
+
+      const attempts: Array<{ model: string; thinkingLevel?: ThinkingLevel; delayMs: number }> = [
+        { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, delayMs: 0 },
+        { model: 'gemini-3.1-flash-lite', delayMs: 250 },
+      ];
+
+      let responseText = '';
+      let lastError: unknown = null;
+
+      for (const attempt of attempts) {
+        if (attempt.delayMs > 0) {
+          await sleep(attempt.delayMs);
+        }
+        try {
+          const response = await ai.models.generateContent({
+            model: attempt.model,
+            contents: {
+              parts: [
+                { inlineData: { mimeType, data: cleanBase64 } },
+                { text: jsonPrompt },
+              ],
+            },
+            config: {
+              ...(attempt.thinkingLevel
+                ? { thinkingConfig: { thinkingLevel: attempt.thinkingLevel } }
+                : {}),
+              responseMimeType: 'application/json',
+              abortSignal: AbortSignal.timeout(15000),
+            },
+          });
+          responseText = (response.text || '{}')
+            .trim()
+            .replace(/^```json\s*/i, '')
+            .replace(/^```\s*/i, '')
+            .replace(/\s*```$/i, '')
+            .trim();
+          lastError = null;
+          break;
+        } catch (err: unknown) {
+          lastError = err;
+          const info = extractErrorInfo(err);
+          if (
+            info.status !== 503 &&
+            info.status !== 429 &&
+            info.status < 500 &&
+            !(err instanceof Error && err.name === 'TimeoutError')
+          ) {
+            break;
+          }
+        }
+      }
+
+      if (lastError) {
+        const info = extractErrorInfo(lastError);
+        res.status(info.status).json({ error: info.message });
+        return;
+      }
+
+      const parsed = JSON.parse(responseText || '{}') as Record<string, unknown>;
       const normalized = normalizeExtractedSchedule(parsed);
       res.json(normalized);
     } catch (err: unknown) {

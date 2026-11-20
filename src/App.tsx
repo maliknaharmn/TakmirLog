@@ -12,6 +12,7 @@ import { WeeklyMatrixView } from './components/WeeklyMatrixView.tsx';
 import { EvaluationView } from './components/EvaluationView.tsx';
 import { SchedulePhotoImportView } from './components/SchedulePhotoImportView.tsx';
 import { SettingsModal } from './components/SettingsModal.tsx';
+import { TakmirLoadingScreen } from './components/TakmirLoadingScreen.tsx';
 import { apiFetch, clearStoredDeviceToken } from './shared/authClient.ts';
 
 type ActiveTab = 'today' | 'matrix' | 'evaluation' | 'import';
@@ -168,11 +169,7 @@ export default function App() {
   };
 
   if (!authChecked) {
-    return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="text-sm text-slate-500">Memeriksa akses perangkat...</div>
-      </div>
-    );
+    return <TakmirLoadingScreen />;
   }
 
   if (!authenticated) {
@@ -185,6 +182,10 @@ export default function App() {
     { id: 'evaluation', label: 'Evaluasi Takmir' },
     { id: 'import', label: 'Scan Jadwal AI' },
   ];
+
+  if (loadingWorkspace && !workspace) {
+    return <TakmirLoadingScreen />;
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
@@ -266,12 +267,7 @@ export default function App() {
 
       {/* Main Content */}
       <main className="flex-1 max-w-[1360px] w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
-        {loadingWorkspace && !workspace ? (
-          <div className="bg-white border border-slate-200 rounded-xl p-8 space-y-4">
-            <div className="h-5 w-48 bg-slate-100 rounded animate-pulse" />
-            <div className="h-24 w-full bg-slate-100 rounded animate-pulse" />
-          </div>
-        ) : loadError ? (
+        {loadError ? (
           <div className="bg-white border border-rose-200 rounded-xl p-6 space-y-3">
             <p className="text-sm font-medium text-rose-800">{loadError}</p>
             <button
