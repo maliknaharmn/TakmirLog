@@ -10,7 +10,7 @@ import { PinGateView } from './components/PinGateView.tsx';
 import { TodayQuickLogView } from './components/TodayQuickLogView.tsx';
 import { WeeklyMatrixView } from './components/WeeklyMatrixView.tsx';
 import { EvaluationView } from './components/EvaluationView.tsx';
-import { SchedulePhotoImportView } from './components/SchedulePhotoImportView.tsx';
+import { ScheduleUpdateView } from './components/ScheduleUpdateView.tsx';
 import { SettingsModal } from './components/SettingsModal.tsx';
 import { TakmirLoadingScreen } from './components/TakmirLoadingScreen.tsx';
 import { apiFetch, clearStoredDeviceToken } from './shared/authClient.ts';
@@ -153,7 +153,10 @@ export default function App() {
       setAuthenticated(false);
       return;
     }
-    if (!res.ok) return;
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Gagal menerapkan jadwal baru.');
+    }
     const updated = (await res.json()) as TakmirWorkspaceData;
     setWorkspace(updated);
   };
@@ -180,7 +183,7 @@ export default function App() {
     { id: 'today', label: 'Log Hari Ini' },
     { id: 'matrix', label: 'Matriks Pekanan' },
     { id: 'evaluation', label: 'Evaluasi Takmir' },
-    { id: 'import', label: 'Scan Jadwal' },
+    { id: 'import', label: 'Update Jadwal' },
   ];
 
   if (loadingWorkspace && !workspace) {
@@ -302,7 +305,7 @@ export default function App() {
               />
             )}
             {activeTab === 'import' && (
-              <SchedulePhotoImportView
+              <ScheduleUpdateView
                 workspace={workspace}
                 onApplySchedule={handleApplySchedule}
                 onAppliedSuccess={() => setActiveTab('matrix')}

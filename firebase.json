@@ -1,0 +1,8 @@
+{
+  "firestore": {
+    "databaseId": "ai-studio-d9a2d677-f1b8-4273-935a-e2dafb16b566",
+    "rules": "firestore.rules",
+    "edition": "ENTERPRISE",
+    "dataAccessMode": "FIRESTORE_NATIVE"
+  }
+}
