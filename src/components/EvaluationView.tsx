@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowUpDown, CalendarDays, ChevronRight, X } from 'lucide-react';
 import { type TakmirScoreRow, type TakmirWorkspaceData } from '../shared/types.ts';
-import { computeWeeklyEvaluation } from '../shared/evaluation.ts';
+import { computeWeeklyEvaluation, formatScoreValue } from '../shared/evaluation.ts';
 
 interface EvaluationViewProps {
   workspace: TakmirWorkspaceData;
@@ -62,7 +62,7 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
             Dashboard Evaluasi Pekanan (12 Takmir Muda)
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Formula: Hasil Akhir = Cover (+1) − (Absen (−1) + Izin/Tuker (−1)) · Imam Utama &amp; tamu non-takmir muda tidak masuk skor
+            Formula: Hasil Akhir = Cover (+1 penuh / +0.5 Adzan atau Iqomah) − (Absen (−1) + Izin/Tuker (−1) + Parsial (−0.5)) · Imam Utama &amp; tamu non-takmir muda tidak masuk skor
           </p>
         </div>
 
@@ -118,18 +118,21 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
           </span>
         </div>
         <div className="p-4 sm:p-5">
-          <span className="block text-xs text-slate-500">Absen + Izin/Tuker (−1)</span>
+          <span className="block text-xs text-slate-500">Pengurangan Skor</span>
           <span className="mt-1 block text-2xl font-bold font-mono tabular-nums text-rose-700">
-            {summary.totalAbsen + summary.totalIzinTuker}
+            {formatScoreValue(
+              summary.totalAbsen + summary.totalIzinTuker + summary.totalPartialPenalty,
+            )}
             <span className="ml-2 text-xs font-sans font-normal text-slate-500">
-              ({summary.totalAbsen} Absen · {summary.totalIzinTuker} Izin)
+              ({summary.totalAbsen} Absen · {summary.totalIzinTuker} Izin · {summary.totalPartial}{' '}
+              Parsial)
             </span>
           </span>
         </div>
         <div className="p-4 sm:p-5">
-          <span className="block text-xs text-slate-500">Total Cover (+1)</span>
+          <span className="block text-xs text-slate-500">Total Cover (+1 / +0.5)</span>
           <span className="mt-1 block text-2xl font-bold font-mono tabular-nums text-blue-700">
-            +{summary.totalCover}
+            {summary.totalCover > 0 ? `+${formatScoreValue(summary.totalCover)}` : '0'}
           </span>
         </div>
       </div>
@@ -158,6 +161,9 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
                   <th className="px-3 py-2.5 text-center font-semibold bg-cyan-900/60">
                     Izin/Tuker
                   </th>
+                  <th className="px-3 py-2.5 text-center font-semibold bg-amber-900/60">
+                    Parsial
+                  </th>
                   <th className="px-3 py-2.5 text-center font-semibold bg-blue-900/60">
                     Cover
                   </th>
@@ -182,13 +188,16 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
                         <ChevronRight className="h-3.5 w-3.5 text-slate-300" />
                       </td>
                       <td className="px-3 py-2.5 text-center font-mono tabular-nums bg-rose-50/70 text-rose-900">
-                        {row.absen > 0 ? row.absen : ''}
+                        {row.absen > 0 ? formatScoreValue(row.absen) : ''}
                       </td>
                       <td className="px-3 py-2.5 text-center font-mono tabular-nums bg-cyan-50/70 text-cyan-900">
-                        {row.izinTuker > 0 ? row.izinTuker : ''}
+                        {row.izinTuker > 0 ? formatScoreValue(row.izinTuker) : ''}
+                      </td>
+                      <td className="px-3 py-2.5 text-center font-mono tabular-nums bg-amber-50/70 text-amber-900">
+                        {row.partialPenalty > 0 ? formatScoreValue(row.partialPenalty) : ''}
                       </td>
                       <td className="px-3 py-2.5 text-center font-mono tabular-nums bg-blue-50/70 text-blue-900">
-                        {row.cover > 0 ? row.cover : ''}
+                        {row.cover > 0 ? formatScoreValue(row.cover) : ''}
                       </td>
                       <td className="px-4 py-2.5 text-right font-mono tabular-nums font-semibold">
                         <span
@@ -200,7 +209,7 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
                                 : 'text-slate-600'
                           }
                         >
-                          {row.hasilAkhir > 0 ? `+${row.hasilAkhir}` : row.hasilAkhir}
+                          {formatScoreValue(row.hasilAkhir, true)}
                         </span>
                       </td>
                     </tr>
@@ -217,7 +226,7 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-200">
               <h3 className="text-xs font-bold text-slate-900">
-                Rincian Parsial (Hanya Adzan / Iqomah)
+                Rincian Parsial (Hanya Adzan / Iqomah · -0.5)
               </h3>
             </div>
             <table className="w-full border-collapse text-xs">
@@ -260,7 +269,7 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-200">
               <h3 className="text-xs font-bold text-slate-900">
-                Rincian Cover Pengganti (+1)
+                Rincian Cover Pengganti (+1 / +0.5)
               </h3>
             </div>
             <table className="w-full border-collapse text-xs">
@@ -315,11 +324,12 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
                 Rincian Shift: {selectedTakmir.name}
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Absen: {selectedTakmir.absen} · Izin/Tuker: {selectedTakmir.izinTuker} · Cover: {selectedTakmir.cover} · Hasil Akhir:{' '}
+                Absen: {formatScoreValue(selectedTakmir.absen)} · Izin/Tuker:{' '}
+                {formatScoreValue(selectedTakmir.izinTuker)} · Parsial:{' '}
+                {formatScoreValue(selectedTakmir.partialPenalty)} · Cover:{' '}
+                {formatScoreValue(selectedTakmir.cover)} · Hasil Akhir:{' '}
                 <strong className="font-mono tabular-nums text-slate-900">
-                  {selectedTakmir.hasilAkhir > 0
-                    ? `+${selectedTakmir.hasilAkhir}`
-                    : selectedTakmir.hasilAkhir}
+                  {formatScoreValue(selectedTakmir.hasilAkhir, true)}
                 </strong>
               </p>
             </div>
@@ -357,11 +367,13 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
                         : ev.delta < 0
                           ? ev.kind === 'absen'
                             ? 'text-rose-700'
-                            : 'text-cyan-700'
+                            : ev.kind === 'partial_adzan' || ev.kind === 'partial_iqomah'
+                              ? 'text-amber-700'
+                              : 'text-cyan-700'
                           : 'text-emerald-700'
                     }`}
                   >
-                    {ev.delta > 0 ? `+${ev.delta}` : ev.delta === 0 ? '0' : ev.delta}
+                    {formatScoreValue(ev.delta, true)}
                   </span>
                 </div>
               ))}

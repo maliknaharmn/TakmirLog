@@ -22,9 +22,11 @@ import {
 import {
   createDefaultSlotLog,
   formatDutyActualLabel,
+  formatScoreValue,
   getImamSholatVisualStatus,
   getScheduledNameForRole,
   resolveCurrentPrayerState,
+  resolveMuadzinScoreImpacts,
   sanitizePersonName,
 } from '../shared/evaluation.ts';
 import { PersonSelect } from './PersonSelect.tsx';
@@ -51,7 +53,7 @@ const STATUS_META: Record<
     textClass: 'text-emerald-800',
   },
   partial: {
-    label: 'Parsial',
+    label: 'Parsial (-0.5)',
     cellClass: 'bg-amber-50 border-amber-200',
     textClass: 'text-amber-800',
   },
@@ -186,7 +188,11 @@ export const TodayQuickLogView: React.FC<TodayQuickLogViewProps> = ({
               nextEntry.status = 'partial';
             }
           } else if (sched) {
-            if (nextEntry.status === 'pending' || nextEntry.status === 'executed') {
+            if (
+              nextEntry.status === 'pending' ||
+              nextEntry.status === 'executed' ||
+              nextEntry.status === 'partial'
+            ) {
               nextEntry.status = 'absen';
             }
           } else {
@@ -195,7 +201,11 @@ export const TodayQuickLogView: React.FC<TodayQuickLogViewProps> = ({
         } else {
           if (!sched || adzan.toLowerCase() === sched.toLowerCase()) {
             nextEntry.status = 'executed';
-          } else if (nextEntry.status === 'pending' || nextEntry.status === 'executed') {
+          } else if (
+            nextEntry.status === 'pending' ||
+            nextEntry.status === 'executed' ||
+            nextEntry.status === 'partial'
+          ) {
             nextEntry.status = 'absen';
           }
         }
@@ -345,18 +355,10 @@ export const TodayQuickLogView: React.FC<TodayQuickLogViewProps> = ({
     Boolean(muadzinScheduled) &&
     muadzinActualDisplay !== '—' &&
     muadzinActualDisplay.toLowerCase() !== muadzinScheduled.toLowerCase();
-  const muadzinSchedIsCore = muadzinScheduled
-    ? coreSet.has(muadzinScheduled.toLowerCase())
-    : false;
-  const muadzinSubName = mEntry.isSplit
-    ? mEntry.actualAdzan && mEntry.actualAdzan.toLowerCase() !== muadzinScheduled.toLowerCase()
-      ? mEntry.actualAdzan
-      : mEntry.actualIqomah
-    : mEntry.actualName;
-  const muadzinSubIsCore = muadzinSubName
-    ? coreSet.has(muadzinSubName.toLowerCase()) &&
-      muadzinSubName.toLowerCase() !== muadzinScheduled.toLowerCase()
-    : false;
+  const muadzinImpacts = useMemo(
+    () => resolveMuadzinScoreImpacts(mEntry, workspace.takmirList, muadzinScheduled),
+    [mEntry, workspace.takmirList, muadzinScheduled],
+  );
 
   // Imam Sholat computed state
   const iEntry = draftSlot.imamSholat;
@@ -622,13 +624,23 @@ export const TodayQuickLogView: React.FC<TodayQuickLogViewProps> = ({
                 <span className="text-xs font-medium text-slate-700">Pelaksana Aktual</span>
                 <button
                   type="button"
-                  onClick={() =>
-                    updateMuadzin({
-                      isSplit: !mEntry.isSplit,
-                      actualAdzan: !mEntry.isSplit ? mEntry.actualName || muadzinScheduled : '',
-                      actualIqomah: '',
-                    })
-                  }
+                  onClick={() => {
+                    const nextSplit = !mEntry.isSplit;
+                    if (nextSplit) {
+                      updateMuadzin({
+                        isSplit: true,
+                        actualAdzan: mEntry.actualName || muadzinScheduled,
+                        actualIqomah: '',
+                      });
+                    } else {
+                      updateMuadzin({
+                        isSplit: false,
+                        actualName: mEntry.actualAdzan || mEntry.actualIqomah || mEntry.actualName,
+                        actualAdzan: '',
+                        actualIqomah: '',
+                      });
+                    }
+                  }}
                   className={`inline-flex items-center gap-1 text-xs font-medium px-2 py-1 rounded transition-colors ${
                     mEntry.isSplit
                       ? 'bg-amber-50 text-amber-800 border border-amber-200'
@@ -721,7 +733,7 @@ export const TodayQuickLogView: React.FC<TodayQuickLogViewProps> = ({
                           : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
                       }`}
                     >
-                      Parsial (Bagi)
+                      Parsial (Bagi · -0.5)
                     </button>
                     <button
                       type="button"
@@ -751,27 +763,33 @@ export const TodayQuickLogView: React.FC<TodayQuickLogViewProps> = ({
             </div>
 
             <div className="pt-3 border-t border-slate-100 text-[11px] text-slate-500 space-y-0.5">
-              {mEntry.status === 'absen' || mEntry.status === 'izin_tuker' ? (
+              {mEntry.status === 'absen' ||
+              mEntry.status === 'izin_tuker' ||
+              mEntry.status === 'partial' ? (
                 <>
-                  {muadzinSchedIsCore && (
-                    <p className={mEntry.status === 'absen' ? 'text-rose-700' : 'text-cyan-700'}>
-                      • {muadzinScheduled}: <span className="font-mono font-semibold">-1</span> (
-                      {mEntry.status === 'absen' ? 'Absen' : 'Izin/Tuker'})
-                    </p>
-                  )}
-                  {muadzinSubIsCore && (
-                    <p className="text-blue-700">
-                      • {muadzinSubName}: <span className="font-mono font-semibold">+1</span> (Cover)
-                    </p>
-                  )}
-                  {!muadzinSchedIsCore && !muadzinSubIsCore && (
+                  {muadzinImpacts.map((impact, idx) => {
+                    const toneClass =
+                      impact.kind === 'absen'
+                        ? 'text-rose-700'
+                        : impact.kind === 'izin_tuker'
+                          ? 'text-cyan-700'
+                          : impact.kind === 'partial_adzan' || impact.kind === 'partial_iqomah'
+                            ? 'text-amber-700'
+                            : 'text-blue-700';
+                    return (
+                      <p key={`${impact.name}-${impact.kind}-${idx}`} className={toneClass}>
+                        • {impact.name}:{' '}
+                        <span className="font-mono font-semibold">
+                          {formatScoreValue(impact.delta, true)}
+                        </span>{' '}
+                        ({impact.label})
+                      </p>
+                    );
+                  })}
+                  {muadzinImpacts.length === 0 && (
                     <p>Tercatat tanpa perubahan skor 12 Takmir Muda.</p>
                   )}
                 </>
-              ) : mEntry.status === 'partial' ? (
-                <p className="text-amber-700">
-                  • Tugas terbagi ({muadzinActualDisplay}) — tercatat di rincian Adzan/Iqomah &amp; Cover.
-                </p>
               ) : mEntry.status === 'executed' ? (
                 <p className="text-emerald-700">• Terlaksana penuh sesuai penugasan.</p>
               ) : (

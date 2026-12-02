@@ -212,6 +212,189 @@ export function getImamSholatVisualStatus(entry: ImamSholatExecutionEntry): Slot
   return entry.badalStatus === 'pending' ? 'executed' : entry.badalStatus;
 }
 
+export function roundHalf(value: number): number {
+  return Math.round(value * 2) / 2;
+}
+
+export function formatScoreValue(value: number, showPlus = false): string {
+  const rounded = roundHalf(value);
+  const absStr = Number.isInteger(rounded) ? String(Math.abs(rounded)) : Math.abs(rounded).toFixed(1);
+  if (rounded > 0) return showPlus ? `+${absStr}` : absStr;
+  if (rounded < 0) return `-${absStr}`;
+  return '0';
+}
+
+export interface MuadzinScoreImpact {
+  name: string;
+  kind:
+    | 'executed'
+    | 'absen'
+    | 'izin_tuker'
+    | 'partial_adzan'
+    | 'partial_iqomah'
+    | 'cover_full'
+    | 'cover_adzan'
+    | 'cover_iqomah';
+  delta: number;
+  label: string;
+}
+
+export function resolveMuadzinScoreImpacts(
+  mEntry: DutyExecutionEntry,
+  takmirList: string[],
+  scheduledFallback?: string,
+): MuadzinScoreImpact[] {
+  if (!mEntry || mEntry.status === 'pending') return [];
+
+  const coreByLower = new Map<string, string>();
+  for (const name of takmirList) {
+    const clean = name.trim();
+    if (clean) coreByLower.set(normalizeToken(clean), clean);
+  }
+
+  const scheduledCore = coreByLower.get(
+    normalizeToken(mEntry.scheduledName || scheduledFallback || ''),
+  );
+  const adzanName = mEntry.isSplit ? mEntry.actualAdzan : mEntry.actualName;
+  const iqomahName = mEntry.isSplit ? mEntry.actualIqomah : mEntry.actualName;
+  const adzanCore = coreByLower.get(normalizeToken(adzanName || ''));
+  const iqomahCore = coreByLower.get(normalizeToken(iqomahName || ''));
+
+  const impacts: MuadzinScoreImpact[] = [];
+
+  if (mEntry.status === 'executed') {
+    if (scheduledCore) {
+      impacts.push({
+        name: scheduledCore,
+        kind: 'executed',
+        delta: 0,
+        label: 'Terlaksana',
+      });
+    }
+    return impacts;
+  }
+
+  const pushSplitCovers = () => {
+    const hasAdzanCover = Boolean(adzanCore && adzanCore !== scheduledCore);
+    const hasIqomahCover = Boolean(iqomahCore && iqomahCore !== scheduledCore);
+
+    if (hasAdzanCover && hasIqomahCover && adzanCore === iqomahCore) {
+      impacts.push({
+        name: adzanCore!,
+        kind: 'cover_full',
+        delta: 1,
+        label: 'Cover',
+      });
+      return;
+    }
+
+    if (hasAdzanCover) {
+      impacts.push({
+        name: adzanCore!,
+        kind: 'cover_adzan',
+        delta: 0.5,
+        label: 'Cover Adzan',
+      });
+    }
+    if (hasIqomahCover) {
+      impacts.push({
+        name: iqomahCore!,
+        kind: 'cover_iqomah',
+        delta: 0.5,
+        label: 'Cover Iqomah',
+      });
+    }
+  };
+
+  if (mEntry.status === 'partial') {
+    if (mEntry.isSplit) {
+      if (scheduledCore && adzanCore === scheduledCore && iqomahCore !== scheduledCore) {
+        impacts.push({
+          name: scheduledCore,
+          kind: 'partial_adzan',
+          delta: -0.5,
+          label: 'Parsial — hanya Adzan',
+        });
+        if (iqomahCore) {
+          impacts.push({
+            name: iqomahCore,
+            kind: 'cover_iqomah',
+            delta: 0.5,
+            label: 'Cover Iqomah',
+          });
+        }
+      } else if (scheduledCore && iqomahCore === scheduledCore && adzanCore !== scheduledCore) {
+        impacts.push({
+          name: scheduledCore,
+          kind: 'partial_iqomah',
+          delta: -0.5,
+          label: 'Parsial — hanya Iqomah',
+        });
+        if (adzanCore) {
+          impacts.push({
+            name: adzanCore,
+            kind: 'cover_adzan',
+            delta: 0.5,
+            label: 'Cover Adzan',
+          });
+        }
+      } else {
+        if (scheduledCore) {
+          impacts.push({
+            name: scheduledCore,
+            kind: 'partial_adzan',
+            delta: -0.5,
+            label: 'Parsial',
+          });
+        }
+        pushSplitCovers();
+      }
+    } else {
+      if (scheduledCore) {
+        impacts.push({
+          name: scheduledCore,
+          kind: 'partial_adzan',
+          delta: -0.5,
+          label: 'Parsial',
+        });
+      }
+      if (adzanCore && adzanCore !== scheduledCore) {
+        impacts.push({
+          name: adzanCore,
+          kind: 'cover_adzan',
+          delta: 0.5,
+          label: 'Cover Parsial',
+        });
+      }
+    }
+    return impacts;
+  }
+
+  if (mEntry.status === 'absen' || mEntry.status === 'izin_tuker') {
+    if (scheduledCore) {
+      impacts.push({
+        name: scheduledCore,
+        kind: mEntry.status,
+        delta: -1,
+        label: mEntry.status === 'absen' ? 'Absen' : 'Izin/Tuker',
+      });
+    }
+
+    if (mEntry.isSplit) {
+      pushSplitCovers();
+    } else if (adzanCore && adzanCore !== scheduledCore) {
+      impacts.push({
+        name: adzanCore,
+        kind: 'cover_full',
+        delta: 1,
+        label: 'Cover',
+      });
+    }
+  }
+
+  return impacts;
+}
+
 export function computeWeeklyEvaluation(
   week: WeekLogRecord | undefined,
   takmirList: string[],
@@ -227,6 +410,7 @@ export function computeWeeklyEvaluation(
       name: clean,
       absen: 0,
       izinTuker: 0,
+      partialPenalty: 0,
       cover: 0,
       hasilAkhir: 0,
       executed: 0,
@@ -242,6 +426,8 @@ export function computeWeeklyEvaluation(
   let totalExecuted = 0;
   let totalAbsen = 0;
   let totalIzinTuker = 0;
+  let totalPartial = 0;
+  let totalPartialPenalty = 0;
   let totalCover = 0;
 
   if (week) {
@@ -252,20 +438,22 @@ export function computeWeeklyEvaluation(
 
         let slotHasActivity = false;
 
-        // 1. Evaluate Muadzin
+        // 1. Evaluate Muadzin (full shift = 1 pt; Adzan = 0.5 pt, Iqomah = 0.5 pt)
         const mEntry = slot.muadzin;
         if (mEntry && mEntry.status !== 'pending') {
           slotHasActivity = true;
           const scheduledCore = coreByLower.get(normalizeToken(mEntry.scheduledName || ''));
-          const adzanName = mEntry.isSplit ? mEntry.actualAdzan : mEntry.actualName;
-          const iqomahName = mEntry.isSplit ? mEntry.actualIqomah : mEntry.actualName;
-          const adzanCore = coreByLower.get(normalizeToken(adzanName || ''));
-          const iqomahCore = coreByLower.get(normalizeToken(iqomahName || ''));
+          const impacts = resolveMuadzinScoreImpacts(mEntry, takmirList);
 
           if (mEntry.status === 'executed') {
             totalExecuted += 1;
-            if (scheduledCore) {
-              const row = map.get(scheduledCore)!;
+          }
+
+          for (const impact of impacts) {
+            const row = map.get(impact.name);
+            if (!row) continue;
+
+            if (impact.kind === 'executed') {
               row.executed += 1;
               row.events.push({
                 id: `${day}-${prayer}-muadzin-exec`,
@@ -277,137 +465,60 @@ export function computeWeeklyEvaluation(
                 delta: 0,
                 description: `Menjalankan tugas Muadzin ${prayer} (${day})`,
               });
-            }
-          } else if (mEntry.status === 'partial') {
-            if (mEntry.isSplit) {
-              if (scheduledCore && adzanCore === scheduledCore && iqomahCore !== scheduledCore) {
-                const sRow = map.get(scheduledCore)!;
-                sRow.partialAdzan += 1;
-                sRow.events.push({
-                  id: `${day}-${prayer}-muadzin-pa`,
-                  day,
-                  dateISO: slot.dateISO,
-                  prayer,
-                  role: 'muadzin',
-                  kind: 'partial_adzan',
-                  delta: 0,
-                  description: `Tugas parsial Adzan ${prayer} (${day})`,
-                });
-                if (iqomahCore) {
-                  const cRow = map.get(iqomahCore)!;
-                  cRow.cover += 1;
-                  cRow.coverIqomah += 1;
-                  totalCover += 1;
-                  cRow.events.push({
-                    id: `${day}-${prayer}-muadzin-ci`,
-                    day,
-                    dateISO: slot.dateISO,
-                    prayer,
-                    role: 'muadzin',
-                    kind: 'cover',
-                    delta: 1,
-                    description: `Cover Iqomah ${prayer} (${day}) menggantikan ${scheduledCore}`,
-                  });
-                }
-              } else if (scheduledCore && iqomahCore === scheduledCore && adzanCore !== scheduledCore) {
-                const sRow = map.get(scheduledCore)!;
-                sRow.partialIqomah += 1;
-                sRow.events.push({
-                  id: `${day}-${prayer}-muadzin-pi`,
-                  day,
-                  dateISO: slot.dateISO,
-                  prayer,
-                  role: 'muadzin',
-                  kind: 'partial_iqomah',
-                  delta: 0,
-                  description: `Tugas parsial Iqomah ${prayer} (${day})`,
-                });
-                if (adzanCore) {
-                  const cRow = map.get(adzanCore)!;
-                  cRow.cover += 1;
-                  cRow.coverAdzan += 1;
-                  totalCover += 1;
-                  cRow.events.push({
-                    id: `${day}-${prayer}-muadzin-ca`,
-                    day,
-                    dateISO: slot.dateISO,
-                    prayer,
-                    role: 'muadzin',
-                    kind: 'cover',
-                    delta: 1,
-                    description: `Cover Adzan ${prayer} (${day}) menggantikan ${scheduledCore}`,
-                  });
-                }
-              } else if (scheduledCore) {
-                map.get(scheduledCore)!.partialAdzan += 1;
-              }
-            } else if (scheduledCore) {
-              map.get(scheduledCore)!.partialAdzan += 1;
-            }
-          } else if (mEntry.status === 'absen' || mEntry.status === 'izin_tuker') {
-            const isAbsen = mEntry.status === 'absen';
-            if (scheduledCore) {
-              const sRow = map.get(scheduledCore)!;
-              if (isAbsen) {
-                sRow.absen += 1;
-                totalAbsen += 1;
-              } else {
-                sRow.izinTuker += 1;
-                totalIzinTuker += 1;
-              }
-              sRow.events.push({
-                id: `${day}-${prayer}-muadzin-${mEntry.status}`,
+            } else if (impact.kind === 'partial_adzan') {
+              row.partialAdzan += 1;
+              row.partialPenalty = roundHalf(row.partialPenalty + 0.5);
+              totalPartial += 1;
+              totalPartialPenalty = roundHalf(totalPartialPenalty + 0.5);
+              row.events.push({
+                id: `${day}-${prayer}-muadzin-pa`,
                 day,
                 dateISO: slot.dateISO,
                 prayer,
                 role: 'muadzin',
-                kind: isAbsen ? 'absen' : 'izin_tuker',
+                kind: 'partial_adzan',
+                delta: -0.5,
+                description: `Tugas parsial Adzan ${prayer} (${day})`,
+              });
+            } else if (impact.kind === 'partial_iqomah') {
+              row.partialIqomah += 1;
+              row.partialPenalty = roundHalf(row.partialPenalty + 0.5);
+              totalPartial += 1;
+              totalPartialPenalty = roundHalf(totalPartialPenalty + 0.5);
+              row.events.push({
+                id: `${day}-${prayer}-muadzin-pi`,
+                day,
+                dateISO: slot.dateISO,
+                prayer,
+                role: 'muadzin',
+                kind: 'partial_iqomah',
+                delta: -0.5,
+                description: `Tugas parsial Iqomah ${prayer} (${day})`,
+              });
+            } else if (impact.kind === 'absen' || impact.kind === 'izin_tuker') {
+              const isAbsen = impact.kind === 'absen';
+              if (isAbsen) {
+                row.absen += 1;
+                totalAbsen += 1;
+              } else {
+                row.izinTuker += 1;
+                totalIzinTuker += 1;
+              }
+              row.events.push({
+                id: `${day}-${prayer}-muadzin-${impact.kind}`,
+                day,
+                dateISO: slot.dateISO,
+                prayer,
+                role: 'muadzin',
+                kind: impact.kind,
                 delta: -1,
                 description: `${isAbsen ? 'Absen (tanpa kabar)' : 'Izin/Tuker (ada kabar)'} Muadzin ${prayer} (${day})`,
               });
-            }
-
-            const credited = new Set<string>();
-            if (mEntry.isSplit) {
-              if (adzanCore && adzanCore !== scheduledCore) {
-                const cRow = map.get(adzanCore)!;
-                cRow.cover += 1;
-                cRow.coverAdzan += 1;
-                totalCover += 1;
-                credited.add(adzanCore);
-                cRow.events.push({
-                  id: `${day}-${prayer}-muadzin-cov-a`,
-                  day,
-                  dateISO: slot.dateISO,
-                  prayer,
-                  role: 'muadzin',
-                  kind: 'cover',
-                  delta: 1,
-                  description: `Cover Adzan ${prayer} (${day})${scheduledCore ? ` untuk ${scheduledCore}` : ''}`,
-                });
-              }
-              if (iqomahCore && iqomahCore !== scheduledCore && !credited.has(iqomahCore)) {
-                const cRow = map.get(iqomahCore)!;
-                cRow.cover += 1;
-                cRow.coverIqomah += 1;
-                totalCover += 1;
-                cRow.events.push({
-                  id: `${day}-${prayer}-muadzin-cov-i`,
-                  day,
-                  dateISO: slot.dateISO,
-                  prayer,
-                  role: 'muadzin',
-                  kind: 'cover',
-                  delta: 1,
-                  description: `Cover Iqomah ${prayer} (${day})${scheduledCore ? ` untuk ${scheduledCore}` : ''}`,
-                });
-              }
-            } else if (adzanCore && adzanCore !== scheduledCore) {
-              const cRow = map.get(adzanCore)!;
-              cRow.cover += 1;
-              cRow.coverAdzan += 1;
-              totalCover += 1;
-              cRow.events.push({
+            } else if (impact.kind === 'cover_full') {
+              row.cover = roundHalf(row.cover + 1);
+              row.coverAdzan += 1;
+              totalCover = roundHalf(totalCover + 1);
+              row.events.push({
                 id: `${day}-${prayer}-muadzin-cov`,
                 day,
                 dateISO: slot.dateISO,
@@ -416,6 +527,34 @@ export function computeWeeklyEvaluation(
                 kind: 'cover',
                 delta: 1,
                 description: `Cover Muadzin ${prayer} (${day})${scheduledCore ? ` menggantikan ${scheduledCore}` : ''}`,
+              });
+            } else if (impact.kind === 'cover_adzan') {
+              row.cover = roundHalf(row.cover + 0.5);
+              row.coverAdzan += 1;
+              totalCover = roundHalf(totalCover + 0.5);
+              row.events.push({
+                id: `${day}-${prayer}-muadzin-cov-a`,
+                day,
+                dateISO: slot.dateISO,
+                prayer,
+                role: 'muadzin',
+                kind: 'cover',
+                delta: 0.5,
+                description: `Cover Adzan ${prayer} (${day})${scheduledCore ? ` menggantikan ${scheduledCore}` : ''}`,
+              });
+            } else if (impact.kind === 'cover_iqomah') {
+              row.cover = roundHalf(row.cover + 0.5);
+              row.coverIqomah += 1;
+              totalCover = roundHalf(totalCover + 0.5);
+              row.events.push({
+                id: `${day}-${prayer}-muadzin-cov-i`,
+                day,
+                dateISO: slot.dateISO,
+                prayer,
+                role: 'muadzin',
+                kind: 'cover',
+                delta: 0.5,
+                description: `Cover Iqomah ${prayer} (${day})${scheduledCore ? ` menggantikan ${scheduledCore}` : ''}`,
               });
             }
           }
@@ -488,9 +627,9 @@ export function computeWeeklyEvaluation(
             // Substitute Takmir Muda gets +1 Cover ONLY if they are not the scheduled Badal
             if (actualCore && actualCore !== badalCore) {
               const cRow = map.get(actualCore)!;
-              cRow.cover += 1;
+              cRow.cover = roundHalf(cRow.cover + 1);
               cRow.coverIqomah += 1;
-              totalCover += 1;
+              totalCover = roundHalf(totalCover + 1);
               cRow.events.push({
                 id: `${day}-${prayer}-imam-cov`,
                 day,
@@ -514,7 +653,9 @@ export function computeWeeklyEvaluation(
 
   const rows = Array.from(map.values()).map((r) => ({
     ...r,
-    hasilAkhir: r.cover - (r.absen + r.izinTuker),
+    cover: roundHalf(r.cover),
+    partialPenalty: roundHalf(r.partialPenalty),
+    hasilAkhir: roundHalf(r.cover - (r.absen + r.izinTuker + r.partialPenalty)),
   }));
 
   return {
@@ -535,6 +676,8 @@ export function computeWeeklyEvaluation(
     totalExecuted,
     totalAbsen,
     totalIzinTuker,
-    totalCover,
+    totalPartial,
+    totalPartialPenalty: roundHalf(totalPartialPenalty),
+    totalCover: roundHalf(totalCover),
   };
 }

@@ -693,7 +693,7 @@ export const WeeklyMatrixView: React.FC<WeeklyMatrixViewProps> = ({
                       >
                         <option value="pending">Belum dicatat</option>
                         <option value="executed">Terlaksana (Hijau)</option>
-                        <option value="partial">Parsial (Kuning)</option>
+                        <option value="partial">Parsial -0.5 (Kuning)</option>
                         <option value="absen">Absen -1 (Pink)</option>
                         <option value="izin_tuker">Izin/Tuker -1 (Cyan)</option>
                       </select>
@@ -745,7 +745,7 @@ export const WeeklyMatrixView: React.FC<WeeklyMatrixViewProps> = ({
                       }
                       className="rounded border border-slate-200 bg-white px-2 py-1 text-xs text-slate-900"
                     >
-                      <option value="partial">Parsial (Kuning)</option>
+                      <option value="partial">Parsial -0.5 (Kuning)</option>
                       <option value="executed">Terlaksana (Hijau)</option>
                       <option value="absen">Absen -1 (Pink)</option>
                       <option value="izin_tuker">Izin/Tuker -1 (Cyan)</option>

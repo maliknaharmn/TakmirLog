@@ -168,6 +168,7 @@ export interface TakmirScoreRow {
   name: string;
   absen: number;
   izinTuker: number;
+  partialPenalty: number;
   cover: number;
   hasilAkhir: number;
   executed: number;
@@ -199,6 +200,8 @@ export interface WeeklyEvaluationSummary {
   totalExecuted: number;
   totalAbsen: number;
   totalIzinTuker: number;
+  totalPartial: number;
+  totalPartialPenalty: number;
   totalCover: number;
 }
 
