@@ -1,14 +1,16 @@
 {
-  "name": "react-example",
+  "name": "takmirlog",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.1.0",
+  "description": "Aplikasi web manajemen jadwal ibadah, log pelaksanaan sholat lima waktu, evaluasi pekanan takmir masjid, dan pembaruan jadwal berbasis JSON & Gen AI.",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "start": "node server.ts",
+    "start": "NODE_ENV=production tsx server.ts",
     "build": "vite build",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
+    "clean": "rm -rf dist",
     "lint": "tsc --noEmit"
   },
   "dependencies": {

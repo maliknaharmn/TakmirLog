@@ -4,7 +4,7 @@ TakmirLog — Computer Vision & EasyOCR Schedule Extractor
 Ready-to-run script using OpenCV (cv2), NumPy, EasyOCR, and collections.Counter.
 
 Usage (CLI):
-  python extract_schedule.py --image ../public/assets/aistudio/PHOTO-2026-11-10-21-57-08_e6f633fb.jpg --pretty
+  python extract_schedule.py --image path/to/foto-jadwal.jpg --pretty
 
 Usage (Optional Microservice API for PYTHON_OCR_URL):
   python extract_schedule.py --serve --port 8000

@@ -18,7 +18,7 @@ import {
 
 dotenv.config();
 
-const ACCESS_PIN = 'TAKM1R';
+const ACCESS_PIN = (process.env.ACCESS_PIN || 'TAKM1R').trim();
 const COOKIE_NAME = 'takmir_device_auth';
 const COOKIE_SECRET = process.env.SESSION_SECRET || 'takmirlog-persistent-device-secret-v1';
 const TEN_YEARS_SECONDS = 60 * 60 * 24 * 365 * 10;

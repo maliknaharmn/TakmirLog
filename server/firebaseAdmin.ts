@@ -1,43 +1,36 @@
-import fs from 'fs';
-import path from 'path';
 import { cert, getApp, getApps, initializeApp, type AppOptions } from 'firebase-admin/app';
 import { getFirestore, type Firestore } from 'firebase-admin/firestore';
 
-interface AppletFirebaseConfig {
-  projectId?: string;
-  firestoreDatabaseId?: string;
+interface ServiceAccountEnv {
+  project_id?: string;
+  client_email?: string;
+  private_key?: string;
 }
 
 let cachedDb: Firestore | null = null;
 
-function readAppletFirebaseConfig(): AppletFirebaseConfig {
+function parseServiceAccountJson(): ServiceAccountEnv | null {
+  const rawJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+  if (!rawJson) return null;
   try {
-    const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-    if (fs.existsSync(configPath)) {
-      return JSON.parse(fs.readFileSync(configPath, 'utf-8')) as AppletFirebaseConfig;
-    }
+    return JSON.parse(rawJson) as ServiceAccountEnv;
   } catch {
-    // Fallback to environment variables if file is unavailable
+    throw new Error('Format FIREBASE_SERVICE_ACCOUNT_JSON tidak valid (harus JSON utuh).');
   }
-  return {};
 }
 
 export function getFirebaseTargetInfo(): { projectId: string; databaseId: string } {
-  const fileConfig = readAppletFirebaseConfig();
+  const serviceAccount = parseServiceAccountJson();
   const projectId = (
     process.env.FIREBASE_PROJECT_ID ||
-    fileConfig.projectId ||
+    serviceAccount?.project_id ||
     ''
   ).trim();
-  const databaseId = (
-    process.env.FIREBASE_DATABASE_ID ||
-    fileConfig.firestoreDatabaseId ||
-    '(default)'
-  ).trim();
+  const databaseId = (process.env.FIREBASE_DATABASE_ID || '(default)').trim();
 
-  if (!projectId || projectId === 'remixed-project-id') {
+  if (!projectId) {
     throw new Error(
-      'Firebase projectId belum terkonfigurasi. Pastikan FIREBASE_PROJECT_ID atau firebase-applet-config.json tersedia.',
+      'Firebase projectId belum terkonfigurasi. Pastikan FIREBASE_PROJECT_ID (atau FIREBASE_SERVICE_ACCOUNT_JSON) sudah diatur di environment variable.',
     );
   }
 
@@ -45,20 +38,15 @@ export function getFirebaseTargetInfo(): { projectId: string; databaseId: string
 }
 
 function buildAppOptions(projectId: string): AppOptions {
-  const rawJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
-  if (rawJson) {
-    const parsed = JSON.parse(rawJson) as {
-      project_id?: string;
-      client_email?: string;
-      private_key?: string;
-    };
+  const serviceAccount = parseServiceAccountJson();
+  if (serviceAccount) {
     return {
       credential: cert({
-        projectId: parsed.project_id || projectId,
-        clientEmail: parsed.client_email,
-        privateKey: parsed.private_key?.replace(/\\n/g, '\n'),
+        projectId: serviceAccount.project_id || projectId,
+        clientEmail: serviceAccount.client_email,
+        privateKey: serviceAccount.private_key?.replace(/\\n/g, '\n'),
       }),
-      projectId: parsed.project_id || projectId,
+      projectId: serviceAccount.project_id || projectId,
     };
   }
 
@@ -75,7 +63,7 @@ function buildAppOptions(projectId: string): AppOptions {
     };
   }
 
-  // On Google Cloud / AI Studio runtime, Application Default Credentials are used automatically.
+  // Fallback to Application Default Credentials when running on Google Cloud.
   return { projectId };
 }
 
